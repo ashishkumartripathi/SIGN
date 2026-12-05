@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,8 +18,17 @@ from PIL import Image
 from ..config import Settings
 from ..vision.hand_detector import HandDetector
 from ..vision.landmark_features import LandmarkValidationError, extract_landmark_features
+from ..vocabulary import CORE_LANDMARK_MAP, VOCABULARY
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+#: Labels a captured sample may carry. Capture previously accepted anything matching
+#: SAFE_ID_RE, so a sample could be filed under "banana" and produce a dataset whose
+#: model can never be selected at inference. The allowlist is derived from the shipped
+#: vocabularies so it cannot drift from what the app can actually predict.
+ALLOWED_LABELS: frozenset[str] = frozenset(
+    {gesture.label for gesture in VOCABULARY.values()} | set(CORE_LANDMARK_MAP)
+)
 
 
 class DatasetError(ValueError):
@@ -126,6 +136,12 @@ class DatasetStore:
 
         safe_dataset = validate_safe_identifier(dataset_id, "dataset_id")
         safe_label = validate_safe_identifier(label, "label")
+        if safe_label not in ALLOWED_LABELS:
+            raise DatasetError(
+                "unknown_label",
+                f"'{safe_label}' is not a recognisable gesture. Allowed labels: "
+                f"{sorted(ALLOWED_LABELS)}",
+            )
         safe_subject = validate_safe_identifier(subject_id, "subject_id")
         safe_session = validate_safe_identifier(session_id, "session_id")
 
@@ -232,6 +248,23 @@ class DatasetStore:
             "image_sha256": image_sha256,
             "created_at": record["created_at"],
         }
+
+    def delete_dataset(self, dataset_id: str) -> dict[str, Any]:
+        """Erase a locally captured dataset and every stored sample image.
+
+        Capture is consent-gated, so there must be a matching way to withdraw that
+        consent. Samples are photographs of a person's hand — personal data — and
+        without this the store can only ever grow.
+        """
+        target = self._dataset_dir(dataset_id)
+        if target == self.raw_root or not target.is_relative_to(self.raw_root):
+            raise DatasetError("invalid_path", "Refusing to delete outside the dataset root.")
+        if not target.is_dir():
+            raise DatasetError("dataset_not_found", f"No dataset '{dataset_id}' exists.", 404)
+
+        files_removed = sum(1 for path in target.rglob("*") if path.is_file())
+        shutil.rmtree(target)
+        return {"dataset_id": dataset_id, "deleted": True, "files_removed": files_removed}
 
     def load_feature_records(self, dataset_id: str) -> list[dict[str, Any]]:
         manifest_path = self._manifest_path(dataset_id)

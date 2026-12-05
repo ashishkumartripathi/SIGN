@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .dataset.store import DatasetError
-from .errors import ApiError, ConflictError, Forbidden, InvalidRequest
+from .errors import ApiError, ConflictError, Forbidden, InvalidRequest, safe_detail
 from .model_registry import RegistryError
 from .vision.imageops import decode_base64_image, decode_rgb
 from training.train_landmark import train_landmark_model
@@ -106,6 +106,31 @@ def get_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
         raise ApiError(exc.status_code, exc.code, exc.message) from exc
 
 
+@router.delete(
+    "/dataset/{dataset_id}",
+    tags=["dataset"],
+    dependencies=[Depends(require_operator_access)],
+    summary="Erase a captured dataset (operator-gated, requires confirmation)",
+)
+def delete_dataset(dataset_id: str, request: Request, confirm: str | None = None) -> dict[str, Any]:
+    """Permanently remove a dataset and every sample image it holds.
+
+    Erasure requires ``?confirm=<dataset_id>`` so a stray DELETE cannot destroy
+    captured data. This is the counterpart to the consent gate on capture: consent
+    that cannot be withdrawn is not consent.
+    """
+    store = request.app.state.service.dataset_store
+    if confirm != dataset_id:
+        raise InvalidRequest(
+            "Permanently deleting a dataset requires the query parameter "
+            f"?confirm={dataset_id}.",
+        )
+    try:
+        return store.delete_dataset(dataset_id)
+    except DatasetError as exc:
+        raise ApiError(exc.status_code, exc.code, exc.message) from exc
+
+
 @router.post(
     "/dataset/samples",
     status_code=201,
@@ -173,7 +198,7 @@ def train_dataset(dataset_id: str, payload: TrainRequest, request: Request) -> d
     except DatasetError as exc:
         raise ApiError(exc.status_code, exc.code, exc.message) from exc
     except (ValueError, RegistryError) as exc:
-        raise InvalidRequest(str(exc)) from exc
+        raise InvalidRequest(safe_detail(exc), internal=str(exc)) from exc
 
 
 @router.post(
@@ -189,7 +214,8 @@ def promote_model(model_id: str, request: Request) -> dict[str, Any]:
         service.refresh_registry()
         return {"promoted": promoted.public_info()}
     except RegistryError as exc:
-        raise InvalidRequest(str(exc)) from exc
+        # Registry messages can embed artifact paths; keep them in the log only.
+        raise InvalidRequest(safe_detail(exc), internal=str(exc)) from exc
 
 
 @router.post(
@@ -205,4 +231,5 @@ def rollback_model(payload: RollbackRequest, request: Request) -> dict[str, Any]
         service.refresh_registry()
         return {"active": rolled.public_info()}
     except RegistryError as exc:
-        raise InvalidRequest(str(exc)) from exc
+        # Registry messages can embed artifact paths; keep them in the log only.
+        raise InvalidRequest(safe_detail(exc), internal=str(exc)) from exc

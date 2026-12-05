@@ -12,7 +12,33 @@ The shape is intentionally boring so the frontend can switch on ``code``:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+#: Exception text that looks like an OS path. Registry and training errors routinely
+#: embed absolute paths ("artifact missing at C:\\models\\..."), and several call sites
+#: passed such text straight into the client-facing ``message``.
+_PATH_SHAPED = re.compile(
+    r"[A-Za-z]:[\\/]"                              # Windows drive path
+    r"|\\\\"                                       # UNC path
+    r"|/(?:home|Users|var|tmp|usr|opt|root|etc)/"  # POSIX absolute path
+)
+
+_MAX_PUBLIC_DETAIL = 300
+
+
+def safe_detail(exc: BaseException, fallback: str = "The request could not be completed.") -> str:
+    """Render an exception for a client without disclosing filesystem locations.
+
+    Actionable messages (e.g. "Model 'v3' is not validated and cannot be promoted")
+    are preserved; anything path-shaped, empty or oversized is replaced by
+    ``fallback``. The unredacted text must be passed to ``internal=`` so it still
+    reaches the log.
+    """
+    message = str(exc).strip()
+    if not message or len(message) > _MAX_PUBLIC_DETAIL or _PATH_SHAPED.search(message):
+        return fallback
+    return message
 
 
 @dataclass
