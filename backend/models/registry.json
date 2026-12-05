@@ -1,0 +1,68 @@
+{
+  "active": {
+    "landmark_core": "landmark-core-v1.0.0",
+    "landmark_ml": null,
+    "asl_cnn": "legacy-asl-cnn-v1.0.0-audited"
+  },
+  "history": [],
+  "models": [
+    {
+      "version": "legacy-asl-cnn-v1.0.0-audited",
+      "model_family": "asl_cnn",
+      "created_at": "2026-12-05T07:34:10.937201+00:00",
+      "dataset_version": "upstream-asl-alphabet-unknown-provenance",
+      "classes": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G",
+        "H",
+        "I",
+        "J",
+        "K",
+        "L",
+        "M",
+        "N",
+        "O",
+        "P",
+        "Q",
+        "R",
+        "S",
+        "T",
+        "U",
+        "V",
+        "W",
+        "X",
+        "Y",
+        "Z",
+        "del",
+        "space"
+      ],
+      "metrics": {
+        "note": "Upstream weights reused from 314Harsh/Sign-Language-Translator; uncalibrated raw dataset metrics were not published upstream.",
+        "validated_on_local_holdout": false
+      },
+      "training_config": {
+        "architecture": "Sequential Conv2D(32)->Conv2D(64)->Conv2D(128)->Dense(128)->Dense(30)",
+        "input_size": [
+          64,
+          64,
+          3
+        ],
+        "runtime_wrappers": [
+          "MediaPipe HandLandmarker ROI crop",
+          "A_aug folded into A",
+          "confidence + top-2 margin rejection"
+        ]
+      },
+      "artifact_path": "legacy_asl_cnn/sign_language_model.h5",
+      "manifest_path": "legacy_asl_cnn/labels.json",
+      "sha256": "271becca6c79222a7b4dea08e6bfe5f81a8f8895193cba65ced76abdbc571d5c",
+      "validated": true,
+      "status": "active"
+    }
+  ]
+}
