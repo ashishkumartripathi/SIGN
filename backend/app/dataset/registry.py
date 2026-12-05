@@ -102,6 +102,33 @@ class ModelRegistry:
                 return entry
         return None
 
+    def verify_artifact(self, entry: dict[str, Any]) -> Path:
+        """Check a registered artifact against its recorded SHA-256 before use.
+
+        The digest was previously only written at registration and never read back,
+        so the provenance record could not detect a replaced or modified file. That
+        matters most for ``landmark_ml``, which is unpickled: a substituted pickle
+        executes arbitrary code during deserialisation.
+
+        Returns the resolved artifact path. Raises ``ValueError`` on any mismatch.
+        """
+        rel = entry.get("artifact_path")
+        if not rel:
+            raise ValueError("Registry entry has no artifact_path.")
+        path = (self.models_dir / rel).resolve()
+        if not path.is_file():
+            raise ValueError(f"Registered artifact is missing: {rel}")
+        expected = entry.get("sha256")
+        if not expected:
+            raise ValueError(f"No sha256 recorded for '{entry.get('version')}'; refusing to load.")
+        actual = compute_sha256(path)
+        if actual != expected:
+            raise ValueError(
+                f"Artifact integrity check failed for '{entry.get('version')}': "
+                f"expected {expected[:12]}..., found {actual[:12]}..."
+            )
+        return path
+
     def register_model(
         self,
         version: str,

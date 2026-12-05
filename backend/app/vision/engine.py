@@ -52,7 +52,14 @@ class RecognitionEngine:
             return None
         version = active.get("version")
         if self._landmark_ml is None or self._active_ml_version != version:
-            artifact_path = self.settings.models_dir / active["artifact_path"]
+            # Verify before unpickling: the artifact is a pickle, so loading a
+            # substituted file would run attacker-supplied code.
+            try:
+                artifact_path = self.registry.verify_artifact(active)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Refusing to load model '{version}': artifact failed its integrity check."
+                ) from exc
             manifest_path = (
                 self.settings.models_dir / active["manifest_path"]
                 if active.get("manifest_path")

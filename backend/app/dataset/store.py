@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,8 +18,14 @@ from PIL import Image
 from ..config import Settings
 from ..vision.hand_detector import HandDetector
 from ..vision.image_io import ValidatedImage
+from ..vision.vocabulary import ASL_CNN_MAP, LANDMARK_CORE_MAP
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+#: Labels a sample may carry: exactly the gestures the shipped models can predict.
+#: Without this, capture accepted any identifier-shaped string ("banana"), producing
+#: a dataset that trains a model which can never be predicted at inference time.
+ALLOWED_LABELS: frozenset[str] = frozenset(LANDMARK_CORE_MAP) | frozenset(ASL_CNN_MAP)
 
 
 class DatasetError(ValueError):
@@ -126,6 +133,13 @@ class DatasetStore:
 
         safe_dataset = validate_safe_identifier(dataset_id, "dataset_id")
         safe_label = validate_safe_identifier(label, "label")
+        if safe_label not in ALLOWED_LABELS:
+            raise DatasetError(
+                "unknown_label",
+                f"'{safe_label}' is not a recognisable gesture. "
+                f"Allowed labels: {sorted(ALLOWED_LABELS)}",
+                400,
+            )
         safe_subject = validate_safe_identifier(subject_id, "subject_id")
         safe_session = validate_safe_identifier(session_id, "session_id")
 
@@ -215,6 +229,27 @@ class DatasetStore:
             "handedness": detection.features.handedness,
             "image_sha256": image_sha256,
             "created_at": record["created_at"],
+        }
+
+    def delete_dataset(self, dataset_id: str) -> dict[str, Any]:
+        """Erase a locally captured dataset, including every stored sample image.
+
+        Capture is consent-gated, so there must be a matching way to withdraw that
+        consent. Sample images are photographs of a person's hand, which is personal
+        data; without this the store only ever grows.
+        """
+        target = self._dataset_dir(dataset_id)
+        if target == self.raw_root or not target.is_relative_to(self.raw_root):
+            raise DatasetError("invalid_path", "Refusing to delete outside the dataset root.", 400)
+        if not target.is_dir():
+            raise DatasetError("dataset_not_found", f"No dataset '{dataset_id}' exists.", 404)
+
+        image_count = sum(1 for p in target.rglob("*") if p.is_file())
+        shutil.rmtree(target)
+        return {
+            "dataset_id": dataset_id,
+            "deleted": True,
+            "files_removed": image_count,
         }
 
     def load_feature_records(self, dataset_id: str) -> list[dict[str, Any]]:

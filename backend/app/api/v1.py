@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request
@@ -27,6 +28,30 @@ def _error(code: str, message: str, status_code: int) -> tuple[Any, int]:
     return jsonify({"error": {"code": code, "message": message}}), status_code
 
 
+# Classifier load errors are written for operators and often embed absolute paths
+# (e.g. "Landmark ML model not found at C:\...\models\..."). Those strings were being
+# returned to clients verbatim. Anything path-shaped is replaced with a generic
+# message; the full text still reaches the log.
+_PATH_SHAPED = re.compile(
+    r"[A-Za-z]:[\\/]"          # Windows drive path
+    r"|\\\\"                   # UNC path
+    r"|/(?:home|Users|var|tmp|usr|opt|root|etc)/"  # POSIX absolute path
+)
+_MAX_PUBLIC_DETAIL = 300
+
+#: Lowest macro-F1 a caller may set as an automatic-promotion gate. Below this a
+#: model is not meaningfully better than a coin flip over a small vocabulary.
+MIN_TEST_F1_FLOOR = 0.50
+
+
+def _public_runtime_message(exc: Exception) -> str:
+    """Return an exception message that is safe to show a client."""
+    message = str(exc).strip()
+    if not message or len(message) > _MAX_PUBLIC_DETAIL or _PATH_SHAPED.search(message):
+        return "The recognition model is unavailable. See the server log for details."
+    return message
+
+
 def _services() -> tuple[Settings, RecognitionEngine, DatasetStore, ModelRegistry]:
     ext = current_app.extensions["signscribe"]
     return ext["settings"], ext["engine"], ext["store"], ext["registry"]
@@ -44,10 +69,12 @@ def health() -> tuple[Any, int]:
 def gestures() -> tuple[Any, int]:
     _, engine, _, _ = _services()
     mode = request.args.get("mode")
-    if mode and mode not in {"landmark_core", "asl_cnn"}:
+    # Must track SUPPORTED_MODES: the whitelist previously omitted 'landmark_ml',
+    # so a mode the predictor accepts could not be inspected here.
+    if mode and mode not in SUPPORTED_MODES:
         return _error(
             "invalid_mode",
-            "Query parameter 'mode' must be 'landmark_core' or 'asl_cnn'.",
+            f"Query parameter 'mode' must be one of {list(SUPPORTED_MODES)}.",
             400,
         )
     return jsonify(engine.get_vocabulary(mode=mode)), 200
@@ -106,7 +133,7 @@ def predict_image() -> tuple[Any, int]:
         return _error(exc.code, exc.message, exc.status_code)
     except RuntimeError as exc:
         logger.warning("Prediction runtime error: %s", exc)
-        return _error("model_unavailable", str(exc), 503)
+        return _error("model_unavailable", _public_runtime_message(exc), 503)
 
 
 @api_v1.post("/predict/frame")
@@ -138,7 +165,7 @@ def predict_frame() -> tuple[Any, int]:
         return _error(exc.code, exc.message, exc.status_code)
     except RuntimeError as exc:
         logger.warning("Frame prediction runtime error: %s", exc)
-        return _error("model_unavailable", str(exc), 503)
+        return _error("model_unavailable", _public_runtime_message(exc), 503)
 
 
 @api_v1.get("/dataset")
@@ -193,11 +220,42 @@ def add_dataset_sample() -> tuple[Any, int]:
         return _error(exc.code, exc.message, exc.status_code)
 
 
+@api_v1.delete("/dataset/<dataset_id>")
+def delete_dataset(dataset_id: str) -> tuple[Any, int]:
+    """Erase a captured dataset. Requires an explicit, matching confirmation."""
+    _, _, store, _ = _services()
+    if request.args.get("confirm") != dataset_id:
+        return _error(
+            "confirmation_required",
+            "Permanently deleting a dataset requires ?confirm=<dataset_id>.",
+            400,
+        )
+    try:
+        result = store.delete_dataset(dataset_id)
+        logger.info("Dataset erased on request: %s", dataset_id)
+        return jsonify(result), 200
+    except DatasetError as exc:
+        return _error(exc.code, exc.message, exc.status_code)
+
+
 @api_v1.post("/dataset/<dataset_id>/train")
 def train_dataset(dataset_id: str) -> tuple[Any, int]:
     settings, engine, store, registry = _services()
     body = request.get_json(silent=True) or {}
-    min_test_f1 = float(body.get("min_test_f1", 0.70))
+    # The promotion gate is the only thing standing between a bad model and the
+    # live predictor, so the client may not lower it to an arbitrary value.
+    raw_f1 = body.get("min_test_f1", 0.70)
+    try:
+        min_test_f1 = float(raw_f1)
+    except (TypeError, ValueError):
+        return _error("invalid_threshold", "min_test_f1 must be a number.", 400)
+    if not MIN_TEST_F1_FLOOR <= min_test_f1 <= 1.0:
+        return _error(
+            "invalid_threshold",
+            f"min_test_f1 must be between {MIN_TEST_F1_FLOOR} and 1.0; "
+            "a lower gate would allow an unvalidated model to be promoted.",
+            400,
+        )
     auto_promote = bool(body.get("auto_promote", False))
 
     try:
@@ -216,7 +274,7 @@ def train_dataset(dataset_id: str) -> tuple[Any, int]:
     except DatasetError as exc:
         return _error(exc.code, exc.message, exc.status_code)
     except ValueError as exc:
-        return _error("training_validation_error", str(exc), 400)
+        return _error("training_validation_error", _public_runtime_message(exc), 400)
 
 
 @api_v1.get("/models")
@@ -249,3 +307,4 @@ def rollback_model() -> tuple[Any, int]:
         return jsonify({"active": rolled}), 200
     except ValueError as exc:
         return _error("rollback_unavailable", str(exc), 400)
+
