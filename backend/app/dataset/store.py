@@ -115,6 +115,9 @@ class DatasetStore:
         subject_id: str = "local_user",
         session_id: str = "session_1",
         allow_duplicates: bool = False,
+        lighting: str | None = None,
+        background: str | None = None,
+        distance_tag: str | None = None,
     ) -> dict[str, Any]:
         """Validate hand presence, check duplicates, and persist a local sample."""
         if not consent_granted:
@@ -128,6 +131,9 @@ class DatasetStore:
         safe_label = validate_safe_identifier(label, "label")
         safe_subject = validate_safe_identifier(subject_id, "subject_id")
         safe_session = validate_safe_identifier(session_id, "session_id")
+        safe_lighting = validate_safe_identifier(lighting, "lighting") if lighting else None
+        safe_background = validate_safe_identifier(background, "background") if background else None
+        safe_distance = validate_safe_identifier(distance_tag, "distance_tag") if distance_tag else None
 
         obs = self.hand_detector.detect(rgb)
         if not obs.present or obs.landmarks is None:
@@ -143,9 +149,13 @@ class DatasetStore:
                 422,
             )
 
+        height, width = rgb.shape[:2]
+        aspect_ratio = width / max(1, height)
         try:
             feats = extract_landmark_features(
-                obs.landmarks, handedness=obs.handedness or "Right"
+                obs.landmarks,
+                handedness=obs.handedness or "Right",
+                aspect_ratio=aspect_ratio,
             )
         except LandmarkValidationError as exc:
             raise DatasetError("sample_validation_failed", str(exc), 422) from exc
@@ -196,7 +206,6 @@ class DatasetStore:
                                 409,
                             )
 
-        height, width = rgb.shape[:2]
         sample_id = f"{safe_label}_{uuid.uuid4().hex[:12]}"
         img_rel = Path(safe_label) / f"{sample_id}.png"
         img_abs = (ds_dir / img_rel).resolve()
@@ -213,10 +222,15 @@ class DatasetStore:
             "subject_id": safe_subject,
             "session_id": safe_session,
             "handedness": feats.handedness,
+            "consent_granted": True,
             "image_path": str(img_rel).replace("\\", "/"),
             "image_sha256": image_sha256,
             "width": int(width),
             "height": int(height),
+            "aspect_ratio": round(aspect_ratio, 6),
+            "lighting": safe_lighting,
+            "background": safe_background,
+            "distance_tag": safe_distance,
             "feature_vector": [round(float(v), 6) for v in feature_vec],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }

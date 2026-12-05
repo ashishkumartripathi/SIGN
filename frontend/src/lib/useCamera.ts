@@ -92,7 +92,7 @@ export function useCamera(): CameraController {
       const video = videoRef.current
       if (video) {
         video.srcObject = stream
-        await video.play().catch(() => undefined)
+        await Promise.resolve(video.play()).catch(() => undefined)
       }
       setState('active')
     } catch (error) {

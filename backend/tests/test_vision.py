@@ -156,3 +156,107 @@ def test_landmark_core_rejects_unsupported_ambiguous_pose():
     out = clf.predict(feats)
     assert out.rejected
     assert out.gesture_id is None
+
+
+@pytest.mark.parametrize("aspect_ratio", [0.75, 1.0, 4.0 / 3.0, 16.0 / 9.0])
+def test_aspect_ratio_normalization_preserves_geometry_across_camera_and_uploads(aspect_ratio):
+    clf = LandmarkCoreClassifier()
+    square_pts = make_hand_landmarks(
+        extended={"thumb": True, "index": True, "middle": False, "ring": False, "pinky": False},
+        angle_deg=42.0,
+        scale=0.85,
+        offset=(0.5, 0.5),
+    )
+    # Simulate projecting that isotropic hand onto a frame with W/H = aspect_ratio
+    projected = square_pts.copy()
+    projected[:, 0] = 0.5 + (square_pts[:, 0] - 0.5) / aspect_ratio
+    projected[:, 2] = square_pts[:, 2] / aspect_ratio
+
+    feats_square = extract_landmark_features(square_pts, handedness="Right", aspect_ratio=1.0)
+    feats_proj = extract_landmark_features(projected, handedness="Right", aspect_ratio=aspect_ratio)
+
+    for k in feats_square.finger_extension:
+        assert abs(feats_square.finger_extension[k] - feats_proj.finger_extension[k]) < 1e-4
+    assert abs(feats_square.thumb_index_pinch_ratio - feats_proj.thumb_index_pinch_ratio) < 1e-4
+
+    out = clf.predict(feats_proj)
+    assert not out.rejected
+    assert out.gesture_id == "l_sign"
+
+
+def test_left_and_right_hand_consistency_for_all_12_gestures():
+    clf = LandmarkCoreClassifier()
+    cases = [
+        ("open_palm", {"extended": {"thumb": True, "index": True, "middle": True, "ring": True, "pinky": True}, "spread": 0.08}),
+        ("closed_fist", {"extended": {"thumb": False, "index": False, "middle": False, "ring": False, "pinky": False}}),
+        ("thumbs_up", {"extended": {"thumb": True, "index": False, "middle": False, "ring": False, "pinky": False}, "thumb_up": True}),
+        ("thumbs_down", {"extended": {"thumb": True, "index": False, "middle": False, "ring": False, "pinky": False}, "thumb_down": True}),
+        ("ok_sign", {"extended": {"thumb": False, "index": False, "middle": True, "ring": True, "pinky": True}, "pinch_thumb_index": True}),
+        ("peace_sign", {"extended": {"thumb": False, "index": True, "middle": True, "ring": False, "pinky": False}, "spread": 0.07}),
+        ("pointing_index", {"extended": {"thumb": False, "index": True, "middle": False, "ring": False, "pinky": False}}),
+        ("three_fingers", {"extended": {"thumb": False, "index": True, "middle": True, "ring": True, "pinky": False}}),
+        ("four_fingers", {"extended": {"thumb": False, "index": True, "middle": True, "ring": True, "pinky": True}}),
+        ("i_love_you", {"extended": {"thumb": True, "index": True, "middle": False, "ring": False, "pinky": True}}),
+        ("call_me", {"extended": {"thumb": True, "index": False, "middle": False, "ring": False, "pinky": True}}),
+        ("l_sign", {"extended": {"thumb": True, "index": True, "middle": False, "ring": False, "pinky": False}}),
+    ]
+    for expected_id, kwargs in cases:
+        pts_left = make_hand_landmarks(mirror_x=True, **kwargs)
+        feats_left = extract_landmark_features(pts_left, handedness="Left")
+        out_left = clf.predict(feats_left)
+        assert not out_left.rejected, f"Left-hand failed for {expected_id}: {out_left}"
+        assert out_left.gesture_id == expected_id
+
+
+def test_boundary_separation_and_negative_ood_poses():
+    clf = LandmarkCoreClassifier()
+
+    # 1. Closed fist with thumb tucked near index and tilted vertically should stay closed_fist
+    fist = make_hand_landmarks({"thumb": False, "index": False, "middle": False, "ring": False, "pinky": False})
+    fist[3] = [0.47, 0.56, -0.02]
+    fist[4] = [0.47, 0.50, -0.02]
+    out_fist = clf.predict(extract_landmark_features(fist, handedness="Right"))
+    assert not out_fist.rejected
+    assert out_fist.gesture_id == "closed_fist"
+
+    # 2. Horizontal sideways thumb with curled fingers (neither thumbs_up nor thumbs_down) must be rejected
+    sideways_thumb = make_hand_landmarks({"thumb": True, "index": False, "middle": False, "ring": False, "pinky": False})
+    sideways_thumb[2] = [0.40, 0.65, 0.0]
+    sideways_thumb[3] = [0.33, 0.65, 0.0]
+    sideways_thumb[4] = [0.25, 0.65, 0.0]
+    out_sideways = clf.predict(extract_landmark_features(sideways_thumb, handedness="Right"))
+    assert out_sideways.rejected
+    assert out_sideways.gesture_id is None
+
+    # 3. Unseparated two fingers (ASL 'U' — unsupported) must not pass as peace_sign
+    asl_u = make_hand_landmarks(
+        {"thumb": False, "index": True, "middle": True, "ring": False, "pinky": False},
+        spread=0.005,
+    )
+    out_u = clf.predict(extract_landmark_features(asl_u, handedness="Right"))
+    assert out_u.rejected
+    assert out_u.gesture_id is None
+
+    # 4. Flat open_palm with fingers held closer together remains open_palm rather than four_fingers
+    relaxed_palm = make_hand_landmarks(
+        {"thumb": True, "index": True, "middle": True, "ring": True, "pinky": True},
+        spread=0.055,
+    )
+    out_palm = clf.predict(extract_landmark_features(relaxed_palm, handedness="Right"))
+    assert not out_palm.rejected
+    assert out_palm.gesture_id == "open_palm"
+
+
+def test_landmark_core_classification_latency_regression_budget():
+    import time
+
+    clf = LandmarkCoreClassifier()
+    pts = make_hand_landmarks({"thumb": True, "index": True, "middle": True, "ring": True, "pinky": True})
+    timings_ms = []
+    for _ in range(50):
+        t0 = time.perf_counter()
+        feats = extract_landmark_features(pts, handedness="Right", aspect_ratio=16.0 / 9.0)
+        clf.predict(feats)
+        timings_ms.append((time.perf_counter() - t0) * 1000.0)
+    p95 = sorted(timings_ms)[47]
+    assert p95 < 10.0, f"Pure landmark extraction + rule classification regressed: p95={p95:.2f}ms"

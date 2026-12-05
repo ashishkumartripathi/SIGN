@@ -1,4 +1,4 @@
-<#
+﻿<#
     One-command local run for Signary (Windows / PowerShell).
 
     - creates the virtual environment if missing
@@ -53,7 +53,7 @@ if (-not (Test-Path (Join-Path $root 'backend\models\mediapipe\hand_landmarker.t
     Write-Warning 'hand_landmarker.task is missing; hand detection will fail. See docs/DEPLOYMENT.md.'
 }
 
-Write-Step "Starting Signary on http://localhost:$Port  (landing: /  ·  app: /app  ·  api docs: /api/docs)"
+Write-Step "Starting Signary on http://127.0.0.1:$Port  (landing: /  ·  app: /app  ·  api docs: /api/docs)"
 Push-Location (Join-Path $root 'backend')
 try {
     & $python -m uvicorn app.main:app --host 127.0.0.1 --port $Port

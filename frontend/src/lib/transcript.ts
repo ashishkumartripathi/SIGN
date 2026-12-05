@@ -23,18 +23,25 @@ export interface TranscriptConfig {
   requiredFrames: number
   repeatCooldownMs: number
   maxLength: number
+  /** Consecutive uncertain/unknown frames tolerated before resetting an active streak. */
+  maxMissStreak?: number
+  /** Require hand departure or another gesture before committing the same whole-word gesture twice. */
+  requireReleaseForWords?: boolean
 }
 
 export const DEFAULT_TRANSCRIPT_CONFIG: TranscriptConfig = {
   requiredFrames: 3,
   repeatCooldownMs: 1100,
   maxLength: 400,
+  maxMissStreak: 1,
+  requireReleaseForWords: true,
 }
 
 export interface PendingGesture {
   label: string
   count: number
   required: number
+  missCount?: number
 }
 
 export interface TranscriptState {
@@ -42,6 +49,7 @@ export interface TranscriptState {
   pending: PendingGesture | null
   lastCommitted: { label: string; at: number } | null
   lastEvent: CommitEvent | null
+  heldWordLabel?: string | null
 }
 
 export type CommitKind = 'insert' | 'space' | 'delete'
@@ -59,6 +67,7 @@ export const initialTranscript: TranscriptState = {
   pending: null,
   lastCommitted: null,
   lastEvent: null,
+  heldWordLabel: null,
 }
 
 function applyGesture(text: string, gesture: GestureRef, maxLength: number): { text: string; kind: CommitKind } {
@@ -92,29 +101,48 @@ export function advance(
   config: TranscriptConfig = DEFAULT_TRANSCRIPT_CONFIG,
 ): { state: TranscriptState; committed: CommitEvent | null } {
   const gesture = result.gesture
+  const maxMissStreak = config.maxMissStreak ?? 1
+  const requireReleaseForWords = config.requireReleaseForWords ?? true
 
-  // Only a positively recognised, non-rest gesture can move the transcript.
-  if (result.status !== 'recognized' || !gesture || gesture.kind === 'rest') {
-    return { state: { ...state, pending: null }, committed: null }
+  // Hand left frame or rest pose: clear both pending streak and held word lock.
+  if (result.status === 'no_hand' || (result.status === 'recognized' && gesture?.kind === 'rest')) {
+    return { state: { ...state, pending: null, heldWordLabel: null }, committed: null }
+  }
+
+  // Tolerate transient uncertain/unknown frames up to maxMissStreak without committing.
+  if (result.status !== 'recognized' || !gesture) {
+    if (state.pending && (state.pending.missCount ?? 0) < maxMissStreak) {
+      return {
+        state: {
+          ...state,
+          pending: { ...state.pending, missCount: (state.pending.missCount ?? 0) + 1 },
+        },
+        committed: null,
+      }
+    }
+    return { state: { ...state, pending: null, heldWordLabel: null }, committed: null }
   }
 
   const same = state.pending && state.pending.label === gesture.label
   const count = same ? state.pending!.count + 1 : 1
-  const pending: PendingGesture = { label: gesture.label, count, required: config.requiredFrames }
+  const pending: PendingGesture = { label: gesture.label, count, required: config.requiredFrames, missCount: 0 }
+  const nextHeldWord = state.heldWordLabel && state.heldWordLabel !== gesture.label ? null : state.heldWordLabel ?? null
 
   if (count < config.requiredFrames) {
-    return { state: { ...state, pending }, committed: null }
+    return { state: { ...state, pending, heldWordLabel: nextHeldWord }, committed: null }
   }
 
+  const blockingWordHold = requireReleaseForWords && gesture.kind === 'word' && nextHeldWord === gesture.label
   const blockingRepeat =
-    state.lastCommitted !== null &&
-    state.lastCommitted.label === gesture.label &&
-    now - state.lastCommitted.at < config.repeatCooldownMs
+    blockingWordHold ||
+    (state.lastCommitted !== null &&
+      state.lastCommitted.label === gesture.label &&
+      now - state.lastCommitted.at < config.repeatCooldownMs)
 
   if (blockingRepeat) {
     // Hold at the threshold; the streak keeps accumulating but nothing is emitted
-    // until the cooldown lapses. The UI shows this as "holding".
-    return { state: { ...state, pending }, committed: null }
+    // until release (for whole-word gestures) or cooldown lapses (for letters).
+    return { state: { ...state, pending, heldWordLabel: nextHeldWord }, committed: null }
   }
 
   const { text, kind } = applyGesture(state.text, gesture, config.maxLength)
@@ -128,17 +156,20 @@ export function advance(
   return {
     state: {
       text,
-      pending: { ...pending, count: 0 },
+      pending: { ...pending, count: 0, missCount: 0 },
       lastCommitted: { label: gesture.label, at: now },
       lastEvent: event,
+      heldWordLabel: gesture.kind === 'word' ? gesture.label : null,
     },
     committed: event,
   }
 }
 
-/** True when the current pending streak is being suppressed by the repeat cooldown. */
+/** True when the current pending streak is being suppressed by repeat cooldown or word-hold lock. */
 export function isHolding(state: TranscriptState, now: number, config: TranscriptConfig = DEFAULT_TRANSCRIPT_CONFIG): boolean {
-  if (!state.pending || !state.lastCommitted) return false
+  if (!state.pending) return false
+  if (state.heldWordLabel && state.pending.label === state.heldWordLabel) return true
+  if (!state.lastCommitted) return false
   return (
     state.pending.label === state.lastCommitted.label &&
     state.pending.count >= config.requiredFrames &&

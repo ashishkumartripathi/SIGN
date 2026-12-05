@@ -262,9 +262,12 @@ class RecognitionService:
             }
 
         t1 = time.perf_counter()
+        aspect_ratio = width / max(1, height)
         try:
             feats = extract_landmark_features(
-                obs.landmarks, handedness=obs.handedness or "Right"
+                obs.landmarks,
+                handedness=obs.handedness or "Right",
+                aspect_ratio=aspect_ratio,
             )
         except LandmarkValidationError as exc:
             total_ms = (time.perf_counter() - started) * 1000.0
@@ -288,20 +291,18 @@ class RecognitionService:
                 raise ModelUnavailable(
                     "No trained landmark_ml model is currently promoted in registry.json."
                 )
-            if confidence_threshold is not None:
-                ml_clf.min_confidence = confidence_threshold
-            if margin_threshold is not None:
-                ml_clf.min_margin = margin_threshold
-            cls_out = ml_clf.predict(feats)
+            cls_out = ml_clf.predict(
+                feats,
+                min_confidence=confidence_threshold,
+                min_margin=margin_threshold,
+            )
             model_entry = self._registry.active_for_family("landmark_ml") if self._registry else None
         else:
-            clf = self._landmark_core
-            if confidence_threshold is not None or margin_threshold is not None:
-                clf = LandmarkCoreClassifier(
-                    min_confidence=confidence_threshold if confidence_threshold is not None else 0.62,
-                    min_margin=margin_threshold if margin_threshold is not None else 0.14,
-                )
-            cls_out = clf.predict(feats)
+            cls_out = self._landmark_core.predict(
+                feats,
+                min_confidence=confidence_threshold,
+                min_margin=margin_threshold,
+            )
             model_entry = self._registry.active_for_family("landmark_core") if self._registry else self._model
 
         classify_ms = (time.perf_counter() - t1) * 1000.0

@@ -56,7 +56,15 @@ class LandmarkCoreClassifier:
         self.min_confidence = min_confidence
         self.min_margin = min_margin
 
-    def predict(self, features: NormalizedHandFeatures) -> ClassificationOutput:
+    def predict(
+        self,
+        features: NormalizedHandFeatures,
+        *,
+        min_confidence: float | None = None,
+        min_margin: float | None = None,
+    ) -> ClassificationOutput:
+        conf_gate = self.min_confidence if min_confidence is None else min_confidence
+        margin_gate = self.min_margin if min_margin is None else min_margin
         ext = features.finger_extension
         t, i, m, r, p = (
             ext["thumb"],
@@ -69,17 +77,19 @@ class LandmarkCoreClassifier:
         # Evaluate anatomical match scores in [0, 1] for each documented gesture
         raw_scores: dict[str, float] = {}
 
-        # 1. Open Palm: all 5 extended + fingers spread
-        spread_ok = _range_score(features.finger_spread_ratio, 0.22, 1.20)
+        # 1. Open Palm: all 5 extended + fingers naturally separated (avoid stiff flat-palm confusion with four_fingers)
+        spread_ok = _range_score(features.finger_spread_ratio, 0.18, 1.25)
         raw_scores["open_palm"] = _conjunctive(
             [_ext_match(t, True), _ext_match(i, True), _ext_match(m, True), _ext_match(r, True), _ext_match(p, True), spread_ok]
         )
 
-        # 2. Closed Fist: all 4 fingers curled + thumb tucked (not strongly up/down)
+        # 2. Closed Fist: all 4 fingers curled + thumb tucked (even if tilted along index finger)
         thumb_tucked = _range_score(t, 0.0, 0.55)
-        thumb_not_vertical = _range_score(abs(features.thumb_vertical_score), 0.0, 0.62)
+        thumb_not_extended_vertical = (
+            1.0 if t < 0.45 else _range_score(abs(features.thumb_vertical_score), 0.0, 0.62)
+        )
         raw_scores["closed_fist"] = _conjunctive(
-            [thumb_tucked, thumb_not_vertical, _ext_match(i, False), _ext_match(m, False), _ext_match(r, False), _ext_match(p, False)]
+            [thumb_tucked, thumb_not_extended_vertical, _ext_match(i, False), _ext_match(m, False), _ext_match(r, False), _ext_match(p, False)]
         )
 
         # 3. Thumbs Up: thumb extended & pointing upward (+Y polarity), 4 fingers curled
@@ -94,10 +104,11 @@ class LandmarkCoreClassifier:
             [_ext_match(t, True), down_score, _ext_match(i, False), _ext_match(m, False), _ext_match(r, False), _ext_match(p, False)]
         )
 
-        # 5. OK Sign: thumb-index pinch close + middle/ring/pinky extended
-        pinch_ok = float(max(0.0, min(1.0, (0.48 - features.thumb_index_pinch_ratio) / 0.28)))
+        # 5. OK Sign: thumb-index pinch loop (index curved, not straight-extended) + middle/ring/pinky extended
+        pinch_ok = float(max(0.0, min(1.0, (0.46 - features.thumb_index_pinch_ratio) / 0.26)))
+        index_looped = _range_score(i, 0.0, 0.72)
         raw_scores["ok_sign"] = _conjunctive(
-            [pinch_ok, _ext_match(m, True), _ext_match(r, True), _ext_match(p, True)]
+            [pinch_ok, index_looped, _ext_match(m, True), _ext_match(r, True), _ext_match(p, True)]
         )
 
         # 6. Peace / Two: index & middle extended & separated; thumb, ring, pinky curled
@@ -116,9 +127,10 @@ class LandmarkCoreClassifier:
             [_ext_match(t, False), _ext_match(i, True), _ext_match(m, True), _ext_match(r, True), _ext_match(p, False)]
         )
 
-        # 9. Four Fingers: index, middle, ring, pinky extended; thumb tucked
+        # 9. Four Fingers: index, middle, ring, pinky extended; thumb clearly tucked
+        four_thumb_tucked = _range_score(t, 0.0, 0.52)
         raw_scores["four_fingers"] = _conjunctive(
-            [_ext_match(t, False), _ext_match(i, True), _ext_match(m, True), _ext_match(r, True), _ext_match(p, True)]
+            [four_thumb_tucked, _ext_match(i, True), _ext_match(m, True), _ext_match(r, True), _ext_match(p, True)]
         )
 
         # 10. I Love You (ILY): thumb, index, pinky extended; middle & ring curled
@@ -163,8 +175,8 @@ class LandmarkCoreClassifier:
             for idx, (gid, score) in enumerate(ordered[:4])
         ]
 
-        # Reject if anatomical match itself is weak, calibrated confidence is low, or top-2 margin is ambiguous
-        if top_raw < 0.72 or calibrated_top_prob < self.min_confidence:
+        # Reject if anatomical match itself is weak, confidence is low, or top-2 margin is ambiguous
+        if top_raw < 0.72 or calibrated_top_prob < conf_gate:
             return ClassificationOutput(
                 gesture_id=None,
                 confidence=round(float(min(top_raw, calibrated_top_prob)), 4),
@@ -174,7 +186,7 @@ class LandmarkCoreClassifier:
                 rejection_reason="unsupported_or_low_confidence",
             )
 
-        if margin < 0.08 or calibrated_margin < self.min_margin:
+        if margin < 0.08 or calibrated_margin < margin_gate:
             return ClassificationOutput(
                 gesture_id=None,
                 confidence=round(calibrated_top_prob, 4),
@@ -239,7 +251,15 @@ class LandmarkMLClassifier:
         except Exception as exc:
             self._load_error = f"{type(exc).__name__}: {exc}"
 
-    def predict(self, features: NormalizedHandFeatures) -> ClassificationOutput:
+    def predict(
+        self,
+        features: NormalizedHandFeatures,
+        *,
+        min_confidence: float | None = None,
+        min_margin: float | None = None,
+    ) -> ClassificationOutput:
+        conf_gate = self.min_confidence if min_confidence is None else min_confidence
+        margin_gate = self.min_margin if min_margin is None else min_margin
         self._ensure_loaded()
         if self._pipeline is None:
             raise RuntimeError(self._load_error or "Landmark ML model not loaded.")
@@ -271,7 +291,7 @@ class LandmarkMLClassifier:
             for idx in order[:4]
         ]
 
-        if top_prob < self.min_confidence:
+        if top_prob < conf_gate:
             return ClassificationOutput(
                 gesture_id=None,
                 confidence=round(top_prob, 4),
@@ -280,7 +300,7 @@ class LandmarkMLClassifier:
                 rejected=True,
                 rejection_reason="low_confidence",
             )
-        if len(order) > 1 and margin < self.min_margin:
+        if len(order) > 1 and margin < margin_gate:
             return ClassificationOutput(
                 gesture_id=None,
                 confidence=round(top_prob, 4),

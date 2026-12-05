@@ -44,7 +44,9 @@ export const STATUS_META: Record<RecognitionStatus, StatusMeta> = {
 
 export const REJECTION_COPY: Record<string, string> = {
   low_confidence: 'Top score is below the acceptance threshold.',
+  unsupported_or_low_confidence: 'Handshape is unsupported or below the acceptance certainty threshold.',
   low_margin: 'The top two candidates are too close to separate.',
+  ambiguous_margin: 'The top two candidate gestures are too close to separate.',
   hand_too_small: 'The hand is too small in frame to read finger detail.',
   no_hand_detected: 'No hand in this frame.',
   rest_ambiguous: 'Possibly the rest pose, but not decisively.',

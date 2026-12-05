@@ -23,6 +23,7 @@ export interface TranscriptApi {
   undo: () => void
   clear: () => void
   appendSpace: () => void
+  resetPending: () => void
 }
 
 /**
@@ -48,7 +49,11 @@ export function useTranscript(): TranscriptApi {
   }, [])
 
   const clear = useCallback(() => {
-    setState((previous) => ({ ...previous, text: clearText(), pending: null, lastCommitted: null, lastEvent: null }))
+    setState((previous) => ({ ...previous, text: clearText(), pending: null, lastCommitted: null, lastEvent: null, heldWordLabel: null }))
+  }, [])
+
+  const resetPending = useCallback(() => {
+    setState((previous) => ({ ...previous, pending: null, heldWordLabel: null }))
   }, [])
 
   const appendSpace = useCallback(() => {
@@ -76,7 +81,8 @@ export function useTranscript(): TranscriptApi {
       undo,
       clear,
       appendSpace,
+      resetPending,
     }),
-    [state, feed, setText, undo, clear, appendSpace],
+    [state, feed, setText, undo, clear, appendSpace, resetPending],
   )
 }

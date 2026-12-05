@@ -9,17 +9,18 @@ interface StageProps {
   camera: CameraController
   prediction: Prediction | null
   mode: 'camera' | 'upload'
+  paused: boolean
   uploadedPreview: string | null
   uploading: boolean
   error: string | null
+  onTogglePause: () => void
   onPickFile: () => void
   onClearUpload: () => void
   onRequestCamera: () => void
 }
 
-/** Draws the landmarks the server returned, in the coordinate space of the
- *  preview. This is evidence, not decoration: if the overlay is in the wrong
- *  place, the letter is in the wrong place. */
+/** Draws the landmarks the server returned, mapped onto the actual object-contain
+ *  rendered frame rect so portrait, square, and widescreen inputs align pixel-accurately. */
 function LandmarkOverlay({ prediction, mirrored }: { prediction: Prediction | null; mirrored: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
@@ -50,9 +51,25 @@ function LandmarkOverlay({ prediction, mirrored }: { prediction: Prediction | nu
     const landmarks = prediction?.hand?.landmarks
     if (!landmarks || landmarks.length !== 21) return
 
+    const frameW = prediction?.frame?.width || size.w
+    const frameH = prediction?.frame?.height || size.h
+    const containerAspect = size.w / Math.max(1, size.h)
+    const contentAspect = frameW / Math.max(1, frameH)
+    let drawW = size.w
+    let drawH = size.h
+    let offsetX = 0
+    let offsetY = 0
+    if (contentAspect > containerAspect) {
+      drawH = size.w / contentAspect
+      offsetY = (size.h - drawH) / 2
+    } else if (contentAspect < containerAspect) {
+      drawW = size.h * contentAspect
+      offsetX = (size.w - drawW) / 2
+    }
+
     const point = (index: number): [number, number] => {
       const [x, y] = landmarks[index]
-      return [mirrored ? (1 - x) * size.w : x * size.w, y * size.h]
+      return [offsetX + (mirrored ? (1 - x) * drawW : x * drawW), offsetY + y * drawH]
     }
 
     ctx.lineCap = 'round'
@@ -79,11 +96,11 @@ function LandmarkOverlay({ prediction, mirrored }: { prediction: Prediction | nu
     // Bounding box: faint, so it reads as instrumentation rather than chrome.
     const box = prediction?.hand?.bbox
     if (box) {
-      const x = (mirrored ? 1 - box.x - box.w : box.x) * size.w
+      const x = offsetX + (mirrored ? 1 - box.x - box.w : box.x) * drawW
       ctx.strokeStyle = 'rgba(246, 244, 239, 0.32)'
       ctx.lineWidth = 1
       ctx.setLineDash([4, 5])
-      ctx.strokeRect(x, box.y * size.h, box.w * size.w, box.h * size.h)
+      ctx.strokeRect(x, offsetY + box.y * drawH, box.w * drawW, box.h * drawH)
       ctx.setLineDash([])
     }
   }, [prediction, size, mirrored])
@@ -99,9 +116,11 @@ export default function Stage({
   camera,
   prediction,
   mode,
+  paused,
   uploadedPreview,
   uploading,
   error,
+  onTogglePause,
   onPickFile,
   onClearUpload,
   onRequestCamera,
@@ -179,8 +198,8 @@ export default function Stage({
         <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
           {showVideo && camera.state === 'active' ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-ink/70 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-paper/90 backdrop-blur">
-              <span className="h-1.5 w-1.5 animate-breathe rounded-full bg-signal" />
-              Live
+              <span className={`h-1.5 w-1.5 rounded-full ${paused ? 'bg-warn' : 'animate-breathe bg-signal'}`} />
+              {paused ? 'Paused' : 'Live'}
             </span>
           ) : null}
           {prediction && <StatusChip status={prediction.status} size="sm" className="bg-paper-card/95 backdrop-blur" />}
@@ -195,7 +214,7 @@ export default function Stage({
         {!active && !uploading && showVideo && camera.state === 'active' && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center pb-4">
             <span className="rounded-full bg-ink/60 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-paper/80 backdrop-blur">
-              Waiting for a hand
+              {paused ? 'Recognition paused — press Resume when ready' : 'Waiting for a hand'}
             </span>
           </div>
         )}
@@ -205,9 +224,14 @@ export default function Stage({
         <div className="flex items-center gap-2">
           {showVideo ? (
             camera.state === 'active' ? (
-              <button type="button" onClick={camera.stop} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
-                Stop camera
-              </button>
+              <>
+                <button type="button" onClick={onTogglePause} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
+                  {paused ? 'Resume' : 'Pause'}
+                </button>
+                <button type="button" onClick={camera.stop} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
+                  Stop camera
+                </button>
+              </>
             ) : (
               <button type="button" onClick={onRequestCamera} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
                 Start camera
@@ -216,7 +240,7 @@ export default function Stage({
           ) : (
             <>
               <button type="button" onClick={onPickFile} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
-                Choose another
+                {uploadedPreview ? 'Choose another' : 'Upload image'}
               </button>
               {uploadedPreview && (
                 <button type="button" onClick={onClearUpload} className="btn-quiet !px-3 !py-1.5 !text-[12px]">
@@ -229,11 +253,13 @@ export default function Stage({
 
         <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-ink-faint">
           {mode === 'camera'
-            ? prediction
-              ? `${prediction.timing.total.toFixed(0)} ms round-trip`
-              : camera.state === 'active'
-                ? 'streaming · 4 fps'
-                : 'camera idle'
+            ? paused
+              ? 'recognition paused'
+              : prediction
+                ? `${prediction.timing.total.toFixed(0)} ms round-trip`
+                : camera.state === 'active'
+                  ? 'streaming · 4 fps'
+                  : 'camera idle'
             : prediction
               ? `${prediction.timing.total.toFixed(0)} ms · ${prediction.frame.width}×${prediction.frame.height}`
               : 'awaiting image'}

@@ -137,7 +137,7 @@ Implemented in [`backend/app/dataset_routes.py`](../backend/app/dataset_routes.p
 | --- | --- | --- |
 | `GET` | `/api/v1/dataset` | List local datasets under `SIGNARY_DATA_DIR`. |
 | `GET` | `/api/v1/dataset/{dataset_id}` | Dataset counts by label/subject/session (`404` if absent). |
-| `POST` | `/api/v1/dataset/samples` | Capture hand sample (`201`). Requires `consent_granted: true` (else `403 consent_required`). Validates MediaPipe hand detection and rejects exact SHA-256 / near-identical pose duplicates (`409 duplicate_image` / `near_duplicate_pose`) unless `allow_duplicates: true`. |
+| `POST` | `/api/v1/dataset/samples` | Capture hand sample (`201`). Requires `consent_granted: true` (else `403 consent_required`). Accepts optional metadata tags (`lighting`, `background`, `distance_tag`). Validates MediaPipe hand detection and rejects exact SHA-256 / near-identical pose duplicates (`409 duplicate_image` / `near_duplicate_pose`) unless `allow_duplicates: true`. |
 | `POST` | `/api/v1/dataset/{dataset_id}/train` | Extract features, run group-aware train/val/test split, evaluate `extra_trees`, `random_forest`, and `rbf_svm`, save candidate artifact (`201`), optionally register/promote if `test_macro_f1 >= min_test_f1`. |
 | `POST` | `/api/v1/models/{model_id}/promote` | Promote a model ID. Rejects unusable/unvalidated/`failed_evaluation` models with HTTP `400`. |
 | `POST` | `/api/v1/models/rollback` | Roll back `model_family` (default `"landmark_ml"`) to prior validated history entry (`400` if no rollback history). |

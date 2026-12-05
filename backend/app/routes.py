@@ -133,8 +133,18 @@ def model_info(request: Request) -> dict:
             ),
         },
         "decisionPolicy": {
-            "confidenceThreshold": settings.confidence_threshold,
-            "marginThreshold": settings.margin_threshold,
+            "confidenceThreshold": (
+                service._landmark_core.min_confidence
+                if getattr(settings, "default_engine", "landmark_core") == "landmark_core"
+                and hasattr(service, "_landmark_core")
+                else settings.confidence_threshold
+            ),
+            "marginThreshold": (
+                service._landmark_core.min_margin
+                if getattr(settings, "default_engine", "landmark_core") == "landmark_core"
+                and hasattr(service, "_landmark_core")
+                else settings.margin_threshold
+            ),
             "handDetectionConfidence": settings.hand_detection_confidence,
             "cropPadding": settings.crop_padding,
             "minHandFraction": settings.min_hand_fraction,

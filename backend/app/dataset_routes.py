@@ -59,6 +59,9 @@ class SampleCaptureRequest(BaseModel):
     session_id: str = Field(default="session_1", min_length=1, max_length=64)
     consent_granted: bool = False
     allow_duplicates: bool = False
+    lighting: str | None = Field(default=None, max_length=64)
+    background: str | None = Field(default=None, max_length=64)
+    distance_tag: str | None = Field(default=None, max_length=64)
     image_base64: str = Field(min_length=32)
 
 
@@ -139,6 +142,9 @@ def add_dataset_sample(payload: SampleCaptureRequest, request: Request) -> dict[
             subject_id=payload.subject_id,
             session_id=payload.session_id,
             allow_duplicates=payload.allow_duplicates,
+            lighting=payload.lighting,
+            background=payload.background,
+            distance_tag=payload.distance_tag,
         )
         return {"saved": saved}
     except DatasetError as exc:

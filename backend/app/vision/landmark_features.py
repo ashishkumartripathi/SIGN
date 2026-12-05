@@ -75,8 +75,19 @@ def _clip01(value: float) -> float:
 def extract_landmark_features(
     landmarks: Sequence[tuple[float, float, float]] | np.ndarray,
     handedness: str = "Right",
+    *,
+    aspect_ratio: float = 1.0,
 ) -> NormalizedHandFeatures:
-    """Validate 21 hand landmarks and compute invariant geometric + ML features."""
+    """Validate 21 hand landmarks and compute invariant geometric + ML features.
+
+    Args:
+        landmarks: Sequence or array of 21 `(x, y, z)` normalized MediaPipe coordinates.
+        handedness: `'Left'` or `'Right'` physical handedness label.
+        aspect_ratio: Frame `width / height`. MediaPipe normalizes `x` and `z` by image
+            width and `y` by image height; multiplying `(x, z)` by `aspect_ratio`
+            restores isotropic Euclidean geometry across 16:9 camera frames and
+            portrait/square uploaded images.
+    """
     pts = np.asarray(landmarks, dtype=np.float32)
     if pts.shape != (21, 3):
         raise LandmarkValidationError(
@@ -84,6 +95,8 @@ def extract_landmark_features(
         )
     if not np.all(np.isfinite(pts)):
         raise LandmarkValidationError("Hand landmarks contain NaN or infinite values.")
+    if not np.isfinite(aspect_ratio) or aspect_ratio <= 0.0:
+        raise LandmarkValidationError("Frame aspect_ratio must be a finite positive number.")
 
     xy = pts[:, :2]
     x_min, y_min = float(np.min(xy[:, 0])), float(np.min(xy[:, 1]))
@@ -96,17 +109,25 @@ def extract_landmark_features(
         x_min < 0.012 or y_min < 0.012 or x_max > 0.988 or y_max > 0.988
     )
 
+    # Convert to isotropic height-scaled coordinates so camera frames (e.g. 16:9)
+    # and uploaded photos (e.g. 3:4 portrait or 1:1) obey identical geometry.
+    iso = pts.copy()
+    if abs(aspect_ratio - 1.0) > 1e-6:
+        iso[:, 0] *= float(aspect_ratio)
+        iso[:, 2] *= float(aspect_ratio)
+    iso_xy = iso[:, :2]
+
     # Palm scale: 2D/3D distance from wrist (0) to middle MCP (9), stabilized with index->pinky width
-    palm_axis_2d = xy[MIDDLE_MCP] - xy[WRIST]
+    palm_axis_2d = iso_xy[MIDDLE_MCP] - iso_xy[WRIST]
     palm_len_2d = float(np.linalg.norm(palm_axis_2d))
-    palm_len_3d = float(np.linalg.norm(pts[MIDDLE_MCP] - pts[WRIST]))
-    palm_width_3d = float(np.linalg.norm(pts[INDEX_MCP] - pts[PINKY_MCP]))
+    palm_len_3d = float(np.linalg.norm(iso[MIDDLE_MCP] - iso[WRIST]))
+    palm_width_3d = float(np.linalg.norm(iso[INDEX_MCP] - iso[PINKY_MCP]))
     palm_size = max(palm_len_3d, palm_width_3d, 1e-4)
     if palm_len_2d < 1e-4 and palm_len_3d < 1e-4:
         raise LandmarkValidationError("Degenerate palm scale detected.")
 
     # Translation & scale normalization
-    centered = (pts - pts[WRIST]) / palm_size
+    centered = (iso - iso[WRIST]) / palm_size
 
     # Canonical 2D orientation alignment: rotate so wrist->middle_mcp aligns along (0, -1)
     if palm_len_2d >= 1e-4:
@@ -140,17 +161,17 @@ def extract_landmark_features(
     finger_straightness: dict[str, float] = {}
 
     for name, (mcp, pip, dip, tip) in finger_specs.items():
-        d_tip_wrist = float(np.linalg.norm(pts[tip] - pts[WRIST]))
-        d_pip_wrist = float(np.linalg.norm(pts[pip] - pts[WRIST]))
-        d_mcp_wrist = max(float(np.linalg.norm(pts[mcp] - pts[WRIST])), 1e-5)
+        d_tip_wrist = float(np.linalg.norm(iso[tip] - iso[WRIST]))
+        d_pip_wrist = float(np.linalg.norm(iso[pip] - iso[WRIST]))
+        d_mcp_wrist = max(float(np.linalg.norm(iso[mcp] - iso[WRIST])), 1e-5)
 
         ratio_tip_mcp = d_tip_wrist / d_mcp_wrist
         # Extended fingers typically have tip/mcp >= 1.65; curled <= 1.15
         ext_from_ratio = _clip01((ratio_tip_mcp - 1.10) / 0.65)
         tip_beyond_pip = _clip01(((d_tip_wrist - d_pip_wrist) / palm_size + 0.10) / 0.45)
 
-        v1 = _safe_unit(pts[pip] - pts[mcp])
-        v2 = _safe_unit(pts[tip] - pts[pip])
+        v1 = _safe_unit(iso[pip] - iso[mcp])
+        v2 = _safe_unit(iso[tip] - iso[pip])
         straight = float(np.dot(v1, v2))
         ext_from_angle = _clip01((straight - 0.15) / 0.70)
 
@@ -160,12 +181,12 @@ def extract_landmark_features(
         finger_straightness[name] = straight
 
     # Thumb extension uses opposition away from palm/wrist + joint straightness
-    thumb_v1 = _safe_unit(pts[THUMB_IP] - pts[THUMB_MCP])
-    thumb_v2 = _safe_unit(pts[THUMB_TIP] - pts[THUMB_IP])
+    thumb_v1 = _safe_unit(iso[THUMB_IP] - iso[THUMB_MCP])
+    thumb_v2 = _safe_unit(iso[THUMB_TIP] - iso[THUMB_IP])
     thumb_straight = float(np.dot(thumb_v1, thumb_v2))
-    thumb_out_pinky = float(np.linalg.norm(pts[THUMB_TIP] - pts[PINKY_MCP])) / palm_size
-    thumb_out_index = float(np.linalg.norm(pts[THUMB_TIP] - pts[INDEX_MCP])) / palm_size
-    thumb_tip_wrist = float(np.linalg.norm(pts[THUMB_TIP] - pts[WRIST])) / palm_size
+    thumb_out_pinky = float(np.linalg.norm(iso[THUMB_TIP] - iso[PINKY_MCP])) / palm_size
+    thumb_out_index = float(np.linalg.norm(iso[THUMB_TIP] - iso[INDEX_MCP])) / palm_size
+    thumb_tip_wrist = float(np.linalg.norm(iso[THUMB_TIP] - iso[WRIST])) / palm_size
     thumb_ext_score = float(
         0.35 * _clip01((thumb_out_index - 0.38) / 0.45)
         + 0.30 * _clip01((thumb_out_pinky - 0.80) / 0.55)
@@ -176,20 +197,20 @@ def extract_landmark_features(
     finger_straightness["thumb"] = thumb_straight
 
     # Image-space vertical polarity for Thumbs Up / Thumbs Down (+1 = straight up, -1 = straight down)
-    thumb_vec_img = xy[THUMB_TIP] - xy[THUMB_MCP]
+    thumb_vec_img = iso_xy[THUMB_TIP] - iso_xy[THUMB_MCP]
     thumb_len_img = float(np.linalg.norm(thumb_vec_img))
     thumb_vertical_score = (
         float(-thumb_vec_img[1] / thumb_len_img) if thumb_len_img > 1e-4 else 0.0
     )
 
     thumb_index_pinch_ratio = (
-        float(np.linalg.norm(pts[THUMB_TIP] - pts[INDEX_TIP])) / palm_size
+        float(np.linalg.norm(iso[THUMB_TIP] - iso[INDEX_TIP])) / palm_size
     )
     index_middle_sep_ratio = (
-        float(np.linalg.norm(pts[INDEX_TIP] - pts[MIDDLE_TIP])) / palm_size
+        float(np.linalg.norm(iso[INDEX_TIP] - iso[MIDDLE_TIP])) / palm_size
     )
-    mid_ring_sep = float(np.linalg.norm(pts[MIDDLE_TIP] - pts[RING_TIP])) / palm_size
-    ring_pky_sep = float(np.linalg.norm(pts[RING_TIP] - pts[PINKY_TIP])) / palm_size
+    mid_ring_sep = float(np.linalg.norm(iso[MIDDLE_TIP] - iso[RING_TIP])) / palm_size
+    ring_pky_sep = float(np.linalg.norm(iso[RING_TIP] - iso[PINKY_TIP])) / palm_size
     finger_spread_ratio = (index_middle_sep_ratio + mid_ring_sep + ring_pky_sep) / 3.0
 
     # Assemble 79-dim ML feature vector:
