@@ -21,6 +21,7 @@ from .errors import (
 )
 from .logging_setup import get_logger
 from .model_registry import ModelEntry, ModelRegistry, RegistryError
+from .privacy_audit import SecurityAuditLog
 from .vision.cnn import ClassifierUnavailable, CnnClassifier
 from .vision.hand_detector import HandDetector, HandObservation
 from .vision.imageops import decode_base64_image, decode_rgb
@@ -73,6 +74,7 @@ class RecognitionService:
             window_size=20, min_frames=8
         )
         self._dataset_store: DatasetStore | None = None
+        self.audit_log = SecurityAuditLog(settings.data_dir)
         self._lock = threading.Lock()
         self.started_at = time.time()
         self.startup_error: str | None = None
@@ -658,6 +660,9 @@ class RecognitionService:
                 "signary-temporal-foundation-v1 is an untrained temporal foundation scaffold; dynamic signs require consented human evaluation before enabling predictions."
             )
         return payload
+
+    def clear_sequence_session(self, session_id: str) -> None:
+        self._temporal_buffers.clear_session(session_id)
 
     def health(self) -> dict[str, Any]:
         meta = None

@@ -285,3 +285,13 @@ async def predict_sequence(
         margin_threshold=payload.margin_threshold,
         engine_override=payload.engine,
     )
+
+
+@router.delete("/predict/sequence/{session_id}", tags=["predict"], summary="Clear an in-memory temporal session buffer")
+def clear_sequence_session(session_id: str, request: Request) -> dict:
+    import re
+
+    if not re.match(r"^[a-zA-Z0-9_-]{1,64}$", session_id):
+        raise InvalidRequest("'session_id' must match [a-zA-Z0-9_-] (1..64 chars).")
+    _service(request).clear_sequence_session(session_id)
+    return {"cleared": True, "sessionId": session_id}

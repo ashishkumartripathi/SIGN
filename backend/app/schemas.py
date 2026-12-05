@@ -82,7 +82,7 @@ class SequenceRequest(BaseModel):
 
     session_id: Annotated[
         str | None,
-        Field(default=None, min_length=1, max_length=64, alias="sessionId"),
+        Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]{1,64}$", alias="sessionId"),
     ] = None
     frame: Annotated[str | None, Field(default=None, min_length=32)] = None
     timestamp_ms: Annotated[float | None, Field(default=None, ge=0.0, alias="timestampMs")] = None

@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from PIL import Image
 from ..config import Settings
 from ..vision.hand_detector import HandDetector
 from ..vision.landmark_features import LandmarkValidationError, extract_landmark_features
+from .consent import ConsentError, ConsentLedger
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -48,6 +51,8 @@ class DatasetStore:
         self.settings = settings
         self.raw_root = (settings.data_dir / "raw").resolve()
         self.hand_detector = hand_detector
+        self.consent = ConsentLedger(settings.data_dir)
+        self._lock = threading.Lock()
 
     def _dataset_dir(self, dataset_id: str) -> Path:
         safe_id = validate_safe_identifier(dataset_id, "dataset_id")
@@ -118,8 +123,11 @@ class DatasetStore:
         lighting: str | None = None,
         background: str | None = None,
         distance_tag: str | None = None,
+        consent_purpose: str = "landmark_training",
+        consent_version: str = "1.0",
+        allow_reconsent: bool = False,
     ) -> dict[str, Any]:
-        """Validate hand presence, check duplicates, and persist a local sample."""
+        """Validate hand presence, consent, duplicates, and persist a local sample."""
         if not consent_granted:
             raise DatasetError(
                 "consent_required",
@@ -134,6 +142,15 @@ class DatasetStore:
         safe_lighting = validate_safe_identifier(lighting, "lighting") if lighting else None
         safe_background = validate_safe_identifier(background, "background") if background else None
         safe_distance = validate_safe_identifier(distance_tag, "distance_tag") if distance_tag else None
+
+        # Pre-check consent withdrawal before decoding/persisting any frame
+        status_now = self.consent.get_subject_status(safe_subject, dataset_id=safe_dataset)
+        if status_now["withdrawn"] and not allow_reconsent:
+            raise DatasetError(
+                "consent_withdrawn",
+                f"Consent for participant '{safe_subject}' was withdrawn; sample capture is blocked.",
+                403,
+            )
 
         obs = self.hand_detector.detect(rgb)
         if not obs.present or obs.landmarks is None:
@@ -212,6 +229,18 @@ class DatasetStore:
         if not img_abs.is_relative_to(ds_dir):
             raise DatasetError("invalid_path", "Path safety check failed.", 400)
 
+        try:
+            consent_ev = self.consent.verify_and_record_capture_consent(
+                subject_id=safe_subject,
+                dataset_id=safe_dataset,
+                consent_granted=consent_granted,
+                purpose=consent_purpose,
+                consent_version=consent_version,
+                allow_reconsent=allow_reconsent,
+            )
+        except ConsentError as exc:
+            raise DatasetError(exc.code, exc.message, exc.status_code) from exc
+
         with open(img_abs, "wb") as f:
             f.write(png_bytes)
 
@@ -223,6 +252,9 @@ class DatasetStore:
             "session_id": safe_session,
             "handedness": feats.handedness,
             "consent_granted": True,
+            "consent_id": consent_ev["consent_id"],
+            "consent_purpose": consent_ev["purpose"],
+            "consent_version": consent_ev["consent_version"],
             "image_path": str(img_rel).replace("\\", "/"),
             "image_sha256": image_sha256,
             "width": int(width),
@@ -235,7 +267,7 @@ class DatasetStore:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
-        with open(manifest_path, "a", encoding="utf-8") as f:
+        with self._lock, open(manifest_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
 
         return {
@@ -243,8 +275,175 @@ class DatasetStore:
             "dataset_id": safe_dataset,
             "label": safe_label,
             "handedness": feats.handedness,
+            "consent_id": consent_ev["consent_id"],
+            "consent_purpose": consent_ev["purpose"],
             "image_sha256": image_sha256,
             "created_at": record["created_at"],
+        }
+
+    def _rewrite_manifest_atomic(self, manifest_path: Path, records: list[dict[str, Any]]) -> None:
+        tmp_path = manifest_path.with_suffix(".jsonl.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec) + "\n")
+        os.replace(tmp_path, manifest_path)
+
+    def _remove_image_if_safe(self, ds_dir: Path, rel_path: str | None) -> bool:
+        if not rel_path:
+            return False
+        candidate = (ds_dir / rel_path).resolve()
+        if not candidate.is_relative_to(ds_dir):
+            raise DatasetError("invalid_path", "Unsafe image path rejected during deletion.", 400)
+        if candidate.is_file():
+            candidate.unlink()
+            return True
+        return False
+
+    def delete_sample(self, dataset_id: str, sample_id: str) -> dict[str, Any]:
+        """Atomically remove one sample's manifest record (landmarks/hashes) and image file."""
+        safe_ds = validate_safe_identifier(dataset_id, "dataset_id")
+        safe_sample = validate_safe_identifier(sample_id, "sample_id")
+        ds_dir = self._dataset_dir(safe_ds)
+        manifest_path = self._manifest_path(safe_ds)
+
+        if not manifest_path.exists():
+            raise DatasetError("dataset_not_found", f"Dataset '{safe_ds}' not found.", 404)
+
+        with self._lock:
+            records = self.load_feature_records(safe_ds)
+            kept: list[dict[str, Any]] = []
+            removed: list[dict[str, Any]] = []
+            for rec in records:
+                if rec.get("sample_id") == safe_sample:
+                    removed.append(rec)
+                else:
+                    kept.append(rec)
+            if not removed:
+                raise DatasetError("sample_not_found", f"Sample '{safe_sample}' not found in '{safe_ds}'.", 404)
+
+            images_deleted = 0
+            for rec in removed:
+                if self._remove_image_if_safe(ds_dir, rec.get("image_path")):
+                    images_deleted += 1
+            self._rewrite_manifest_atomic(manifest_path, kept)
+
+        return {
+            "dataset_id": safe_ds,
+            "sample_id": safe_sample,
+            "deleted_samples": len(removed),
+            "deleted_images": images_deleted,
+            "remaining_samples": len(kept),
+        }
+
+    def delete_subject_data(
+        self,
+        subject_id: str,
+        *,
+        dataset_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete all raw images and derived landmark records for ``subject_id``."""
+        safe_subject = validate_safe_identifier(subject_id, "subject_id")
+        if dataset_id is not None:
+            targets = [validate_safe_identifier(dataset_id, "dataset_id")]
+        elif self.raw_root.exists():
+            targets = [p.name for p in sorted(self.raw_root.iterdir()) if p.is_dir() and SAFE_ID_RE.match(p.name)]
+        else:
+            targets = []
+
+        total_samples = 0
+        total_images = 0
+        updated_datasets: list[str] = []
+
+        with self._lock:
+            for ds_id in targets:
+                ds_dir = self._dataset_dir(ds_id)
+                manifest_path = self._manifest_path(ds_id)
+                if not manifest_path.exists():
+                    continue
+                records = self.load_feature_records(ds_id)
+                kept = [r for r in records if r.get("subject_id") != safe_subject]
+                removed = [r for r in records if r.get("subject_id") == safe_subject]
+                if not removed:
+                    continue
+                for rec in removed:
+                    if self._remove_image_if_safe(ds_dir, rec.get("image_path")):
+                        total_images += 1
+                self._rewrite_manifest_atomic(manifest_path, kept)
+                total_samples += len(removed)
+                updated_datasets.append(ds_id)
+
+        return {
+            "subject_id": safe_subject,
+            "deleted_samples": total_samples,
+            "deleted_images": total_images,
+            "datasets_updated": updated_datasets,
+        }
+
+    def purge_expired_samples(
+        self,
+        *,
+        retention_days: int | None = None,
+        dataset_id: str | None = None,
+        dry_run: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Remove samples (raw images + derived manifest records) older than retention window."""
+        days = self.settings.dataset_retention_days if retention_days is None else retention_days
+        if days < 1:
+            raise DatasetError("invalid_retention_days", "retention_days must be >= 1.", 400)
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+
+        if dataset_id is not None:
+            targets = [validate_safe_identifier(dataset_id, "dataset_id")]
+        elif self.raw_root.exists():
+            targets = [p.name for p in sorted(self.raw_root.iterdir()) if p.is_dir() and SAFE_ID_RE.match(p.name)]
+        else:
+            targets = []
+
+        expired_samples = 0
+        deleted_images = 0
+        affected_datasets: list[str] = []
+
+        with self._lock:
+            for ds_id in targets:
+                ds_dir = self._dataset_dir(ds_id)
+                manifest_path = self._manifest_path(ds_id)
+                if not manifest_path.exists():
+                    continue
+                records = self.load_feature_records(ds_id)
+                kept: list[dict[str, Any]] = []
+                expired: list[dict[str, Any]] = []
+                for rec in records:
+                    ts_raw = rec.get("created_at")
+                    try:
+                        created = datetime.fromisoformat(str(ts_raw))
+                        if created.tzinfo is None:
+                            created = created.replace(tzinfo=timezone.utc)
+                    except Exception:
+                        kept.append(rec)
+                        continue
+                    if created < cutoff:
+                        expired.append(rec)
+                    else:
+                        kept.append(rec)
+                if not expired:
+                    continue
+                expired_samples += len(expired)
+                affected_datasets.append(ds_id)
+                if not dry_run:
+                    for rec in expired:
+                        if self._remove_image_if_safe(ds_dir, rec.get("image_path")):
+                            deleted_images += 1
+                    self._rewrite_manifest_atomic(manifest_path, kept)
+
+        return {
+            "retention_days": days,
+            "cutoff_iso": cutoff.isoformat(),
+            "dry_run": dry_run,
+            "expired_samples": expired_samples,
+            "deleted_samples": 0 if dry_run else expired_samples,
+            "deleted_images": 0 if dry_run else deleted_images,
+            "datasets_affected": affected_datasets,
         }
 
     def load_feature_records(self, dataset_id: str) -> list[dict[str, Any]]:
