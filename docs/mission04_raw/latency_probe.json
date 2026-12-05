@@ -1,0 +1,271 @@
+{
+  "latency": {
+    "n": 26,
+    "p50": 175.1,
+    "p95": 216.8,
+    "min": 95.8,
+    "max": 226.2
+  },
+  "rows": [
+    {
+      "file": "A_000041.jpg",
+      "ms": 176.9,
+      "status": "recognized",
+      "id": "thumbs_up",
+      "display": "YES",
+      "conf": 0.965,
+      "detect": 151.61,
+      "classify": 3.1
+    },
+    {
+      "file": "B_000459.jpg",
+      "ms": 214.5,
+      "status": "recognized",
+      "id": "four_fingers",
+      "display": "FOUR",
+      "conf": 0.978,
+      "detect": 190.12,
+      "classify": 5.14
+    },
+    {
+      "file": "C_000877.jpg",
+      "ms": 185.3,
+      "status": "recognized",
+      "id": "open_palm",
+      "display": "HELLO",
+      "conf": 0.977,
+      "detect": 161.81,
+      "classify": 3.02
+    },
+    {
+      "file": "D_001295.jpg",
+      "ms": 216.8,
+      "status": "uncertain",
+      "id": null,
+      "display": null,
+      "conf": 0.594,
+      "detect": 192.67,
+      "classify": 2.08
+    },
+    {
+      "file": "E_001713.jpg",
+      "ms": 177.2,
+      "status": "recognized",
+      "id": "closed_fist",
+      "display": "STOP",
+      "conf": 0.977,
+      "detect": 156.0,
+      "classify": 2.32
+    },
+    {
+      "file": "F_002131.jpg",
+      "ms": 161.1,
+      "status": "recognized",
+      "id": "ok_sign",
+      "display": "OK",
+      "conf": 0.98,
+      "detect": 140.21,
+      "classify": 1.8
+    },
+    {
+      "file": "G_002549.jpg",
+      "ms": 176.6,
+      "status": "recognized",
+      "id": "l_sign",
+      "display": " ",
+      "conf": 0.971,
+      "detect": 154.01,
+      "classify": 2.27
+    },
+    {
+      "file": "H_002967.jpg",
+      "ms": 175.1,
+      "status": "uncertain",
+      "id": null,
+      "display": null,
+      "conf": 0.38,
+      "detect": 153.29,
+      "classify": 2.71
+    },
+    {
+      "file": "I_003385.jpg",
+      "ms": 177.1,
+      "status": "unknown",
+      "id": null,
+      "display": null,
+      "conf": 0.32,
+      "detect": 155.17,
+      "classify": 2.82
+    },
+    {
+      "file": "J_003803.jpg",
+      "ms": 226.2,
+      "status": "recognized",
+      "id": "closed_fist",
+      "display": "STOP",
+      "conf": 0.94,
+      "detect": 200.74,
+      "classify": 2.26
+    },
+    {
+      "file": "K_004221.jpg",
+      "ms": 210.5,
+      "status": "uncertain",
+      "id": null,
+      "display": null,
+      "conf": 0.541,
+      "detect": 179.94,
+      "classify": 3.46
+    },
+    {
+      "file": "L_004639.jpg",
+      "ms": 181.0,
+      "status": "recognized",
+      "id": "l_sign",
+      "display": " ",
+      "conf": 0.971,
+      "detect": 158.12,
+      "classify": 2.03
+    },
+    {
+      "file": "M_005057.jpg",
+      "ms": 216.1,
+      "status": "recognized",
+      "id": "closed_fist",
+      "display": "STOP",
+      "conf": 0.977,
+      "detect": 192.55,
+      "classify": 2.56
+    },
+    {
+      "file": "N_005475.jpg",
+      "ms": 116.5,
+      "status": "no_hand",
+      "id": null,
+      "display": null,
+      "conf": 0,
+      "detect": 92.63,
+      "classify": 0.0
+    },
+    {
+      "file": "O_005893.jpg",
+      "ms": 163.0,
+      "status": "recognized",
+      "id": "thumbs_up",
+      "display": "YES",
+      "conf": 0.767,
+      "detect": 141.35,
+      "classify": 2.12
+    },
+    {
+      "file": "P_006311.jpg",
+      "ms": 166.4,
+      "status": "recognized",
+      "id": "open_palm",
+      "display": "HELLO",
+      "conf": 0.886,
+      "detect": 145.51,
+      "classify": 2.25
+    },
+    {
+      "file": "Q_006729.jpg",
+      "ms": 162.3,
+      "status": "recognized",
+      "id": "l_sign",
+      "display": " ",
+      "conf": 0.802,
+      "detect": 138.24,
+      "classify": 2.1
+    },
+    {
+      "file": "R_007147.jpg",
+      "ms": 95.8,
+      "status": "no_hand",
+      "id": null,
+      "display": null,
+      "conf": 0,
+      "detect": 74.19,
+      "classify": 0.0
+    },
+    {
+      "file": "S_007565.jpg",
+      "ms": 169.6,
+      "status": "recognized",
+      "id": "closed_fist",
+      "display": "STOP",
+      "conf": 0.867,
+      "detect": 146.65,
+      "classify": 2.79
+    },
+    {
+      "file": "T_007983.jpg",
+      "ms": 172.1,
+      "status": "recognized",
+      "id": "closed_fist",
+      "display": "STOP",
+      "conf": 0.977,
+      "detect": 151.37,
+      "classify": 2.27
+    },
+    {
+      "file": "U_008401.jpg",
+      "ms": 190.4,
+      "status": "uncertain",
+      "id": null,
+      "display": null,
+      "conf": 0.557,
+      "detect": 167.97,
+      "classify": 1.98
+    },
+    {
+      "file": "V_008819.jpg",
+      "ms": 154.8,
+      "status": "uncertain",
+      "id": null,
+      "display": null,
+      "conf": 0.715,
+      "detect": 133.2,
+      "classify": 2.07
+    },
+    {
+      "file": "W_009237.jpg",
+      "ms": 164.8,
+      "status": "recognized",
+      "id": "three_fingers",
+      "display": "THREE",
+      "conf": 0.928,
+      "detect": 144.91,
+      "classify": 1.92
+    },
+    {
+      "file": "X_009655.jpg",
+      "ms": 160.6,
+      "status": "recognized",
+      "id": "pointing_index",
+      "display": "ATTENTION",
+      "conf": 0.668,
+      "detect": 139.86,
+      "classify": 2.04
+    },
+    {
+      "file": "Y_010073.jpg",
+      "ms": 180.1,
+      "status": "unknown",
+      "id": null,
+      "display": null,
+      "conf": 0.123,
+      "detect": 159.14,
+      "classify": 1.98
+    },
+    {
+      "file": "Z_010491.jpg",
+      "ms": 106.6,
+      "status": "no_hand",
+      "id": null,
+      "display": null,
+      "conf": 0,
+      "detect": 88.14,
+      "classify": 0.0
+    }
+  ]
+}
