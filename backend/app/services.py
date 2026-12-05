@@ -11,6 +11,8 @@ import numpy as np
 
 from .config import Settings
 from .dataset.store import DatasetStore
+from .dataset.temporal_store import HumanTemporalDatasetStore
+from .dataset.versioning import DatasetVersionManager
 from .errors import (
     ImageDecodeError,
     InferenceBusy,
@@ -74,6 +76,12 @@ class RecognitionService:
             window_size=20, min_frames=8
         )
         self._dataset_store: DatasetStore | None = None
+        self._temporal_dataset_store = HumanTemporalDatasetStore(settings)
+        self._dataset_versions = DatasetVersionManager(
+            settings.data_dir,
+            self._temporal_dataset_store,
+            self._temporal_dataset_store.consent,
+        )
         self.audit_log = SecurityAuditLog(settings.data_dir)
         self._lock = threading.Lock()
         self.started_at = time.time()
@@ -202,6 +210,14 @@ class RecognitionService:
         if self._dataset_store is None:
             raise ModelUnavailable("Dataset store is unavailable until detector initializes.")
         return self._dataset_store
+
+    @property
+    def temporal_dataset_store(self) -> HumanTemporalDatasetStore:
+        return self._temporal_dataset_store
+
+    @property
+    def dataset_versions(self) -> DatasetVersionManager:
+        return self._dataset_versions
 
     def refresh_registry(self) -> None:
         with self._lock:

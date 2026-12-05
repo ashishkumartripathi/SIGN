@@ -35,6 +35,18 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
+from app.dataset.splitting import (
+    InsufficientParticipantsError,
+    split_participant_dataset,
+)
+
+__all__ = [
+    "InsufficientParticipantsError",
+    "split",
+    "split_feature_records",
+    "split_participant_dataset",
+]
+
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
