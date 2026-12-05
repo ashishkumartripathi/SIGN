@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 import pickle
 from datetime import datetime, timezone
 from typing import Any
@@ -189,7 +190,10 @@ def train_landmark_model(
 
     validated = bool(test_metrics["macro_f1"] >= min_test_f1)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    model_id = f"signary-landmark-ml-{dataset_id}-{stamp}"
+    # Second-resolution stamps collide when two runs start in the same second
+    # (a retry, a batch job, or a test that trains twice), which surfaced as
+    # "Model id already exists" instead of a usable model.
+    model_id = f"signary-landmark-ml-{dataset_id}-{stamp}-{uuid.uuid4().hex[:6]}"
 
     out_dir = settings.model_dir / "landmark_ml" / model_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -246,3 +250,6 @@ def train_landmark_model(
         "auto_promoted": bool(auto_promote and validated),
         "metrics": test_metrics,
     }
+
+
+
