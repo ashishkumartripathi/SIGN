@@ -1,0 +1,46 @@
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Node ---
+node_modules/
+.vite/
+*.tsbuildinfo
+
+# --- Environment and secrets (never commit) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Build output ---
+backend/frontend_dist/
+frontend/dist/
+
+# --- Data, caches, evaluation scratch ---
+backend/data/
+backend/.cache/
+.cache/
+docs/eval/**/debug/
+docs/eval_smoke/debug/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# --- Reference clone (the upstream repository is archived under legacy/) ---
+_source_ref/
+
+# --- Local scratch ---
+_*.py
+

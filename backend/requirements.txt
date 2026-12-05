@@ -1,0 +1,30 @@
+# Pinned to the versions this build was tested against.
+# Regenerate with: ..\.venv\Scripts\python.exe -m pip freeze
+#
+# TensorFlow is optional at inference. If it is absent the classifier falls back to
+# the NumPy backend (app/vision/numpy_cnn.py), which runs the same weights. Keep it
+# for training and for the NumPy/Keras equivalence test.
+#
+# opencv-contrib-python is pulled in by mediapipe; it is not imported directly.
+
+# --- API ---
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+python-multipart==0.0.34
+
+# --- vision / inference ---
+numpy==2.0.2
+pillow==13.0.0
+h5py==3.14.0
+mediapipe==1.3.0
+opencv-contrib-python==5.1.0.95
+tensorflow==2.22.0
+keras==3.16.0
+
+# --- tooling (training, evaluation, corpus) ---
+scikit-learn==1.9.1
+httpx==0.29.0
+
+# --- tests ---
+pytest==9.2.0
