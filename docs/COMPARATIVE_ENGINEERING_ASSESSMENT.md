@@ -7,6 +7,20 @@ from that system, they are used as a benchmark and marked as such.
 Review date: 2026-12-05
 Baseline commit: `77031ac` (`main`, "feat: initialize SignScribe flagship gesture
 recognition baseline"), working tree clean, 61 tracked files.
+
+### Provenance legend for every figure in this document set
+
+| Tag | Meaning |
+|---|---|
+| **Measured here** | Produced by a command run against this repository during this review; the command and its output are quoted. |
+| **Benchmark (supplied)** | A figure about the other system, supplied by the owner. Never re-measured, never treated as local evidence. |
+| **Unverified** | A belief, recollection or inference that could not be checked here. Labelled as such and never used to support a conclusion. |
+
+A conclusion is only drawn from *Measured here*. Where a benchmark is quoted it is for
+context and is explicitly marked. No claim of cross-repository artifact identity is
+made: the local artifact was hashed in this review, but the benchmark supplied no
+digest and that repository is out of scope, so identity is **unconfirmed**
+(`MODEL_VALIDATION_REPORT.md` §2).
 Assessment branch: `feature/engineering-review`.
 
 ---

@@ -54,10 +54,25 @@ Two conclusions, both important:
 
 ### Provenance of the failure
 
-`backend/models/legacy_asl_cnn/sign_language_model.h5` has `sha256 271becca…`, which is
-**byte-identical** to the artefact the benchmark system reported at 3.85% top-1. This is
-an inference from a file digest, not a measurement inside that repository — but a
-matching digest means matching weights, so the two systems share the defect exactly.
+`backend/models/legacy_asl_cnn/sign_language_model.h5` was hashed in this review:
+
+```
+$ Get-FileHash backend\models\legacy_asl_cnn\sign_language_model.h5 -Algorithm SHA256
+271becca6c79222a7b4dea08e6bfe5f81a8f8895193cba65ced76abdbc571d5c
+```
+
+That digest also matches the value stored in `backend/models/registry.json`, so the
+registry is internally consistent with the artefact it ships.
+
+**What is *not* established: identity with the benchmark system's artefact.** The
+benchmark figures supplied for that system (3.85% top-1 over 26 images) carried no
+digest, and that repository is off-limits for inspection. A prior session is remembered
+as having recorded the same digest there, but that memory cannot be re-verified now and
+must not be presented as evidence. **Artifact identity is therefore unconfirmed.**
+
+What stands on its own is the local measurement in §2: 0/5 correct at confidences up to
+1.000. That is sufficient to condemn the local artefact without reference to any other
+system, which is the only sound way to reach this conclusion.
 
 **Recommendation: `asl_cnn` must not be presented as a letter recogniser.** Either
 disable the mode in the UI or label it explicitly as unvalidated.
@@ -106,8 +121,10 @@ scale**.
 | `landmark_core` | ~18 s | 155–184 ms |
 | `asl_cnn` | ~1.7 s (after warm-up) | 1.08–1.14 s |
 
-The benchmark system reported ≈1.07 s p50 for its CNN path; SIGN's CNN is in the same
-band, which is expected given identical weights and the same 64×64 target.
+Separately, the supplied benchmark for the other system reported ≈1.07 s p50 on its CNN
+path. SIGN's CNN lands in the same band. That similarity is *consistent with* — not
+proof of — shared weights or a shared 64×64 pipeline; the two figures were produced by
+different harnesses on different hardware and are not directly comparable.
 
 **The 18 s cold start is a genuine deployment problem.** There is no warm-up in
 `create_app`; the first user to open the app pays for MediaPipe graph construction and,
