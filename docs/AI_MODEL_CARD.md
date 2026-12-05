@@ -26,6 +26,18 @@ Signary registers and surfaces three recognition engines. Only **`signary-landma
 
 ### Supported Vocabulary (`CORE_LANDMARK_VOCABULARY`, 12 static gestures)
 - Words (11): `open_palm` (`HELLO`), `closed_fist` (`STOP`), `thumbs_up` (`YES`), `thumbs_down` (`NO`), `ok_sign` (`OK`), `peace_sign` (`PEACE`), `pointing_index` (`ATTENTION`), `three_fingers` (`THREE`), `four_fingers` (`FOUR`), `i_love_you` (`I LOVE YOU`), `call_me` (`CALL`).
+
+  > **Scope correction (Mission 04, 2026-12-05).** "Words (11)" is a *handshape
+  > inventory*, not a sign inventory. Each class detects finger-extension geometry and
+  > prints an English word; it does **not** recognise the ASL/ISL sign of that name.
+  > Most of those signs are produced with motion, two hands, or body contact, none of
+  > which this pipeline observes. Measured on 26 real photographs of ASL letters, a
+  > closed fist emits `STOP` (letters E/J/M/S/T) and a thumb-up emits `YES` (letter A)
+  > at up to 0.980 confidence — see
+  > [`MISSION_04_HUMAN_VALIDATION_REPORT.md`](MISSION_04_HUMAN_VALIDATION_REPORT.md) §2.2.
+  > Of the 19-sign reference vocabulary, **one** (`i_love_you`) is genuinely a static
+  > sign this engine can express; see
+  > [`MISSION_04_VOCABULARY_FEASIBILITY_MATRIX.md`](MISSION_04_VOCABULARY_FEASIBILITY_MATRIX.md).
 - Control (1): `l_sign` (` ` / space token).
 
 ### Verification & Limitations (Important)
