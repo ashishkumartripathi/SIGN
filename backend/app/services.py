@@ -27,6 +27,13 @@ from .vision.imageops import decode_base64_image, decode_rgb
 from .vision.landmark_classifier import LandmarkCoreClassifier, LandmarkMLClassifier
 from .vision.landmark_features import LandmarkValidationError, extract_landmark_features
 from .vision.pipeline import EnginePool, RecognitionEngine, crop_hand
+from .vision.temporal_buffer import SessionBufferStore, TemporalBufferConfig
+from .vision.temporal_classifier import TemporalFoundationRecognizer, TemporalRecognizer
+from .vision.temporal_features import (
+    TemporalFrameSample,
+    TemporalSequenceError,
+    extract_window_kinematics,
+)
 from .vocabulary import CORE_LANDMARK_MAP
 
 log = get_logger(__name__)
@@ -59,6 +66,12 @@ class RecognitionService:
         self._landmark_core = LandmarkCoreClassifier()
         self._landmark_ml: LandmarkMLClassifier | None = None
         self._active_ml_id: str | None = None
+        self._temporal_buffers = SessionBufferStore(
+            config=TemporalBufferConfig(window_size=20, min_frames=8)
+        )
+        self._temporal_recognizer: TemporalRecognizer = TemporalFoundationRecognizer(
+            window_size=20, min_frames=8
+        )
         self._dataset_store: DatasetStore | None = None
         self._lock = threading.Lock()
         self.started_at = time.time()
@@ -522,6 +535,129 @@ class RecognitionService:
             margin_threshold=margin_threshold,
             engine=engine,
         )
+
+    def predict_sequence(
+        self,
+        *,
+        frames: list[tuple[str, float]] | None = None,
+        session_id: str | None = None,
+        single_frame: str | None = None,
+        timestamp_ms: float | None = None,
+        window_size: int | None = None,
+        reset_buffer: bool = False,
+        confidence_threshold: float | None = None,
+        margin_threshold: float | None = None,
+        engine_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Run multi-hand detection and temporal window inference without altering static defaults."""
+        if engine_override not in (None, "landmark_temporal"):
+            raise InvalidRequest(
+                f"Unsupported temporal engine {engine_override!r}. Expected 'landmark_temporal'."
+            )
+        if not frames and not (session_id and single_frame is not None and timestamp_ms is not None):
+            raise InvalidRequest(
+                "Provide either 'frames' (list of {image, timestampMs}) or 'sessionId' + 'frame' + 'timestampMs'."
+            )
+
+        pool = self._require_pool()
+        engine = pool.acquire()
+        if engine is None:
+            raise InferenceBusy()
+
+        started = time.perf_counter()
+        detect_ms_total = 0.0
+        try:
+            def _detect_one(b64: str, ts_ms: float) -> TemporalFrameSample:
+                nonlocal detect_ms_total
+                raw_bytes = decode_base64_image(b64, max_chars=self.settings.max_base64_chars)
+                if len(raw_bytes) > self.settings.max_frame_bytes:
+                    raise PayloadTooLarge(self.settings.max_frame_bytes)
+                rgb, _mime = decode_rgb(
+                    raw_bytes,
+                    max_pixels=self.settings.max_image_pixels,
+                    allowed_mime=self.settings.allowed_mime_types,
+                )
+                h, w = rgb.shape[:2]
+                t0 = time.perf_counter()
+                obs = engine.detector.detect(rgb)
+                detect_ms_total += (time.perf_counter() - t0) * 1000.0
+                return TemporalFrameSample(
+                    timestamp_ms=float(ts_ms),
+                    frame_width=w,
+                    frame_height=h,
+                    hands=obs.hands,
+                )
+
+            if frames:
+                window_samples = tuple(_detect_one(b64, ts) for b64, ts in frames)
+            else:
+                assert session_id is not None and single_frame is not None and timestamp_ms is not None
+                if reset_buffer:
+                    self._temporal_buffers.clear_session(session_id)
+                sample = _detect_one(single_frame, timestamp_ms)
+                window_samples = self._temporal_buffers.append(
+                    session_id,
+                    sample,
+                    window_size=window_size,
+                )
+        finally:
+            pool.release(engine)
+
+        t_cls0 = time.perf_counter()
+        try:
+            kinematics = extract_window_kinematics(window_samples)
+            out = self._temporal_recognizer.predict_sequence(
+                kinematics,
+                min_confidence=confidence_threshold,
+                min_margin=margin_threshold,
+            )
+        except TemporalSequenceError as exc:
+            raise InvalidRequest(str(exc)) from exc
+        classify_ms = (time.perf_counter() - t_cls0) * 1000.0
+        total_ms = (time.perf_counter() - started) * 1000.0
+
+        latest_sample = window_samples[-1]
+        payload: dict[str, Any] = {
+            "status": out.status,
+            "gesture": (
+                {
+                    "id": out.gesture_id,
+                    "label": out.gesture_id,
+                    "display": out.gesture_id,
+                    "kind": "word",
+                    "meaning": out.gesture_id,
+                }
+                if out.gesture_id is not None and out.status == "recognized"
+                else None
+            ),
+            "confidence": round(out.confidence, 4),
+            "margin": round(out.margin, 4),
+            "rejection": {"reason": out.rejection_reason, "confidenceAccepted": out.status == "recognized"},
+            "alternatives": out.top_candidates,
+            "windowStats": out.window_stats,
+            "frame": {"width": latest_sample.frame_width, "height": latest_sample.frame_height},
+            "timing": {
+                "detect": round(detect_ms_total, 2),
+                "classify": round(classify_ms, 2),
+                "total": round(total_ms, 2),
+            },
+            "source": "sequence",
+            "model": {
+                "id": self._temporal_recognizer.engine_id,
+                "version": self._temporal_recognizer.version,
+                "engine": "landmark_temporal",
+                "engineType": "temporal_sequence_classifier",
+                "usable": self._temporal_recognizer.trained and self._temporal_recognizer.validated,
+                "trained": self._temporal_recognizer.trained,
+                "calibrated": False,
+                "status": "validated" if self._temporal_recognizer.validated else "experimental_uncalibrated",
+            },
+        }
+        if not self._temporal_recognizer.trained:
+            payload["modelWarning"] = (
+                "signary-temporal-foundation-v1 is an untrained temporal foundation scaffold; dynamic signs require consented human evaluation before enabling predictions."
+            )
+        return payload
 
     def health(self) -> dict[str, Any]:
         meta = None

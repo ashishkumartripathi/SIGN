@@ -36,6 +36,36 @@ log = get_logger(__name__)
 
 
 @dataclass(slots=True)
+class DetectedHand:
+    """Single detected hand within a frame."""
+
+    landmarks: np.ndarray  # (21, 3) normalised, z is relative depth
+    landmarks_px: np.ndarray  # (21, 2) pixels in the source frame
+    handedness: str | None = None
+    score: float = 0.0
+    bbox_px: tuple[int, int, int, int] | None = None  # x0, y0, x1, y1
+    too_small: bool = False
+
+    def as_public(self, frame_w: int, frame_h: int) -> dict:
+        box = None
+        if self.bbox_px:
+            x0, y0, x1, y1 = self.bbox_px
+            box = {
+                "x": round(x0 / frame_w, 4),
+                "y": round(y0 / frame_h, 4),
+                "w": round((x1 - x0) / frame_w, 4),
+                "h": round((y1 - y0) / frame_h, 4),
+            }
+        return {
+            "handedness": self.handedness,
+            "score": round(self.score, 4),
+            "bbox": box,
+            "tooSmall": self.too_small,
+            "landmarks": [[round(float(x), 4), round(float(y), 4)] for x, y, _z in self.landmarks],
+        }
+
+
+@dataclass(slots=True)
 class HandObservation:
     """What the detector saw, independent of any classification."""
 
@@ -47,6 +77,7 @@ class HandObservation:
     score: float = 0.0
     bbox_px: tuple[int, int, int, int] | None = None  # x0, y0, x1, y1
     too_small: bool = False
+    hands: tuple[DetectedHand, ...] = ()
 
     def as_public(self, frame_w: int, frame_h: int) -> dict:
         box = None
@@ -73,6 +104,7 @@ class HandObservation:
             "bbox": box,
             "tooSmall": self.too_small,
             "landmarks": landmarks,
+            "hands": [h.as_public(frame_w, frame_h) for h in self.hands],
         }
 
 
@@ -201,67 +233,95 @@ class HandDetector:
             return HandObservation(present=False)
 
         frame_h, frame_w = rgb.shape[:2]
-        best_idx, best_score = 0, -1.0
         handedness_list = getattr(results, "handedness", None) or []
-        for index, categories in enumerate(handedness_list):
-            if not categories:
+        parsed: list[DetectedHand] = []
+        for idx, chosen in enumerate(hands):
+            raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen], dtype=np.float32)
+            if raw.shape != (21, 3) or not np.isfinite(raw).all():
+                log.warning("discarding malformed landmark matrix", extra={"shape": list(raw.shape)})
                 continue
-            score = float(categories[0].score)
-            if score > best_score:
-                best_idx, best_score = index, score
+            score = 0.0
+            label = None
+            if idx < len(handedness_list) and handedness_list[idx]:
+                score = float(handedness_list[idx][0].score)
+                label = self._swap_label(handedness_list[idx][0].category_name)
+            xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
+            ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+            bbox = _square_bbox(xs, ys, frame_w, frame_h, padding=0.0)
+            too_small = bool((bbox[2] - bbox[0]) < 40 or (bbox[3] - bbox[1]) < 40)
+            parsed.append(
+                DetectedHand(
+                    landmarks=raw,
+                    landmarks_px=np.stack([xs, ys], axis=1),
+                    handedness=label,
+                    score=score if score > 0 else 0.0,
+                    bbox_px=bbox,
+                    too_small=too_small,
+                )
+            )
 
-        chosen = hands[best_idx]
-        raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen], dtype=np.float32)
-        if raw.shape != (21, 3) or not np.isfinite(raw).all():
-            log.warning("discarding malformed landmark matrix", extra={"shape": list(raw.shape)})
+        if not parsed:
             return HandObservation(present=False)
 
-        label = None
-        if best_idx < len(handedness_list) and handedness_list[best_idx]:
-            label = self._swap_label(handedness_list[best_idx][0].category_name)
-
-        xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
-        ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+        ordered = sorted(parsed, key=lambda h: h.score, reverse=True)
+        primary = ordered[0]
         return HandObservation(
             present=True,
-            hand_count=len(hands),
-            landmarks=raw,
-            landmarks_px=np.stack([xs, ys], axis=1),
-            handedness=label,
-            score=best_score if best_score > 0 else 0.0,
-            bbox_px=_square_bbox(xs, ys, frame_w, frame_h, padding=0.0),
+            hand_count=len(ordered),
+            landmarks=primary.landmarks,
+            landmarks_px=primary.landmarks_px,
+            handedness=primary.handedness,
+            score=primary.score,
+            bbox_px=primary.bbox_px,
+            too_small=primary.too_small,
+            hands=tuple(ordered),
         )
 
     def _from_solutions(self, results, rgb: np.ndarray) -> HandObservation:
         if not results.multi_hand_landmarks:
             return HandObservation(present=False)
         frame_h, frame_w = rgb.shape[:2]
-        best_idx, best_score = 0, -1.0
         handedness_list = getattr(results, "multi_handedness", None) or []
-        for index, handed in enumerate(handedness_list):
-            score = float(handed.classification[0].score)
-            if score > best_score:
-                best_idx, best_score = index, score
+        parsed: list[DetectedHand] = []
+        for idx, chosen in enumerate(results.multi_hand_landmarks):
+            raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen.landmark], dtype=np.float32)
+            if raw.shape != (21, 3) or not np.isfinite(raw).all():
+                continue
+            score = 0.0
+            label = None
+            if idx < len(handedness_list):
+                score = float(handedness_list[idx].classification[0].score)
+                label = self._swap_label(handedness_list[idx].classification[0].label)
+            xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
+            ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+            bbox = _square_bbox(xs, ys, frame_w, frame_h, padding=0.0)
+            too_small = bool((bbox[2] - bbox[0]) < 40 or (bbox[3] - bbox[1]) < 40)
+            parsed.append(
+                DetectedHand(
+                    landmarks=raw,
+                    landmarks_px=np.stack([xs, ys], axis=1),
+                    handedness=label,
+                    score=score if score > 0 else 0.0,
+                    bbox_px=bbox,
+                    too_small=too_small,
+                )
+            )
 
-        chosen = results.multi_hand_landmarks[best_idx]
-        raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen.landmark], dtype=np.float32)
-        if raw.shape != (21, 3) or not np.isfinite(raw).all():
+        if not parsed:
             return HandObservation(present=False)
 
-        label = None
-        if best_idx < len(handedness_list):
-            label = self._swap_label(handedness_list[best_idx].classification[0].label)
-
-        xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
-        ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+        ordered = sorted(parsed, key=lambda h: h.score, reverse=True)
+        primary = ordered[0]
         return HandObservation(
             present=True,
-            hand_count=len(results.multi_hand_landmarks),
-            landmarks=raw,
-            landmarks_px=np.stack([xs, ys], axis=1),
-            handedness=label,
-            score=best_score,
-            bbox_px=_square_bbox(xs, ys, frame_w, frame_h, padding=0.0),
+            hand_count=len(ordered),
+            landmarks=primary.landmarks,
+            landmarks_px=primary.landmarks_px,
+            handedness=primary.handedness,
+            score=primary.score,
+            bbox_px=primary.bbox_px,
+            too_small=primary.too_small,
+            hands=tuple(ordered),
         )
 
     # -- public ------------------------------------------------------------

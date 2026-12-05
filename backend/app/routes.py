@@ -9,7 +9,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from .errors import InvalidRequest, PayloadTooLarge
 from .logging_setup import get_logger
-from .schemas import FrameRequest, ImageUrlRequest
+from .schemas import FrameRequest, ImageUrlRequest, SequenceRequest
 from .vocabulary import (
     MOTION_LETTERS,
     public_core_vocabulary,
@@ -131,6 +131,15 @@ def model_info(request: Request) -> dict:
                     and service._registry.active_for_family("landmark_ml") is not None
                 ),
                 "engineType": "sklearn_landmark_classifier",
+            },
+            "landmark_temporal": {
+                "available": True,
+                "engineType": "temporal_sequence_classifier",
+                "trained": False,
+                "calibrated": False,
+                "usable": False,
+                "status": "experimental_uncalibrated",
+                "windowSizeTarget": [16, 24],
             },
             "asl_cnn": (
                 cnn_entry.public_info()
@@ -255,4 +264,24 @@ async def predict_frame(
         confidence_threshold=payload.confidence_threshold,
         margin_threshold=payload.margin_threshold,
         engine=payload.engine or engine,
+    )
+
+
+@router.post("/predict/sequence", tags=["predict"], summary="Run temporal multi-hand sequence inference")
+async def predict_sequence(
+    payload: SequenceRequest,
+    request: Request,
+) -> dict:
+    service = _service(request)
+    return await asyncio.to_thread(
+        service.predict_sequence,
+        frames=[(item.image, item.timestamp_ms) for item in payload.frames] if payload.frames else None,
+        session_id=payload.session_id,
+        single_frame=payload.frame,
+        timestamp_ms=payload.timestamp_ms,
+        window_size=payload.window_size,
+        reset_buffer=payload.reset_buffer,
+        confidence_threshold=payload.confidence_threshold,
+        margin_threshold=payload.margin_threshold,
+        engine_override=payload.engine,
     )

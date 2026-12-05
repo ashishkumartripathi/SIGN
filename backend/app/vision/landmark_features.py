@@ -49,6 +49,7 @@ class NormalizedHandFeatures:
     index_middle_sep_ratio: float
     finger_spread_ratio: float
     feature_vector: np.ndarray  # 79-dim ML-ready vector
+    palm_normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
 
     def finger_state_summary(self) -> dict[str, str]:
         return {
@@ -70,6 +71,24 @@ def _safe_unit(vec: np.ndarray) -> np.ndarray:
 
 def _clip01(value: float) -> float:
     return float(max(0.0, min(1.0, value)))
+
+
+def compute_palm_orientation(
+    pts_iso: np.ndarray,
+    handedness: str = "Right",
+) -> tuple[float, float, float]:
+    """Compute anatomical 3D palm normal unit vector from isotropic landmarks.
+
+    Standardizes chirality so the Z component distinguishes palm-facing vs
+    dorsal/back-of-hand orientation consistently across Left and Right hands.
+    """
+    v_index = pts_iso[INDEX_MCP] - pts_iso[WRIST]
+    v_pinky = pts_iso[PINKY_MCP] - pts_iso[WRIST]
+    cross = np.cross(v_index, v_pinky)
+    if str(handedness).lower().startswith("l"):
+        cross = -cross
+    unit = _safe_unit(cross.astype(np.float32))
+    return (float(unit[0]), float(unit[1]), float(unit[2]))
 
 
 def extract_landmark_features(
@@ -149,6 +168,8 @@ def extract_landmark_features(
     norm_handedness = "Left" if str(handedness).lower().startswith("l") else "Right"
     if norm_handedness == "Left":
         canonical[:, 0] = -canonical[:, 0]
+
+    palm_normal = compute_palm_orientation(iso, handedness=norm_handedness)
 
     # Anatomical extension & joint straightness scores (rotation & distance invariant)
     finger_specs = {
@@ -256,4 +277,5 @@ def extract_landmark_features(
         index_middle_sep_ratio=index_middle_sep_ratio,
         finger_spread_ratio=finger_spread_ratio,
         feature_vector=feature_vector,
+        palm_normal=palm_normal,
     )

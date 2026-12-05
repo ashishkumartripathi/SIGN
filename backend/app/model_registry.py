@@ -154,6 +154,21 @@ class ModelRegistry:
                 lbl: (CORE_LANDMARK_MAP[lbl].id if lbl in CORE_LANDMARK_MAP else lbl)
                 for lbl in labels
             }
+        elif model_family == "landmark_temporal":
+            rel_art = raw.get("artifactPath")
+            if rel_art:
+                artifact_path = self.model_dir / rel_art
+                if not artifact_path.exists():
+                    raise RegistryError(f"artefact for {model_id} not found: {artifact_path.name}")
+                if self.verify_hashes and recorded.get("pickle"):
+                    actual = compute_sha256(artifact_path)
+                    if actual != recorded["pickle"]:
+                        raise RegistryError(
+                            f"{model_id}: pickle artefact hash mismatch "
+                            f"(recorded {recorded['pickle'][:12]}…, found {actual[:12]}…)"
+                        )
+            labels = tuple(str(x) for x in (raw.get("rawClasses") or ()))
+            mapping = {lbl: lbl for lbl in labels}
         elif model_family == "landmark_ml":
             rel_art = raw.get("artifactPath")
             if not rel_art:

@@ -61,6 +61,46 @@ class ImageUrlRequest(BaseModel):
     ] = None
 
 
+class SequenceFrameItem(BaseModel):
+    """One timestamped image item inside a temporal recognition sequence."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    image: Annotated[str, Field(min_length=32)]
+    timestamp_ms: Annotated[float, Field(ge=0.0, alias="timestampMs")]
+
+
+class SequenceRequest(BaseModel):
+    """JSON body for ``POST /api/v1/predict/sequence``.
+
+    Supports either an explicit chronological batch (`frames`) or incremental
+    per-frame appends into a server-side session buffer (`sessionId` + `frame` +
+    `timestampMs`).
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    session_id: Annotated[
+        str | None,
+        Field(default=None, min_length=1, max_length=64, alias="sessionId"),
+    ] = None
+    frame: Annotated[str | None, Field(default=None, min_length=32)] = None
+    timestamp_ms: Annotated[float | None, Field(default=None, ge=0.0, alias="timestampMs")] = None
+    frames: Annotated[list[SequenceFrameItem] | None, Field(default=None, min_length=1, max_length=32)] = None
+    window_size: Annotated[int | None, Field(default=None, ge=8, le=32, alias="windowSize")] = None
+    reset_buffer: Annotated[bool, Field(default=False, alias="resetBuffer")] = False
+    confidence_threshold: Annotated[
+        float | None, Field(default=None, ge=0.2, le=0.99, alias="confidenceThreshold")
+    ] = None
+    margin_threshold: Annotated[
+        float | None, Field(default=None, ge=0.0, le=0.99, alias="marginThreshold")
+    ] = None
+    engine: Annotated[
+        Literal["landmark_temporal"] | None,
+        Field(default="landmark_temporal", description="Versioned temporal engine selector."),
+    ] = "landmark_temporal"
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str
