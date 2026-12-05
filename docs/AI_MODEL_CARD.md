@@ -71,6 +71,16 @@ The NumPy and Keras backends agree to within 1e-3 on random inputs
 (`backend/tests/test_numpy_cnn.py`), which rules out the inference implementation as
 the cause.
 
+The same run also measured the **legacy full-frame preprocessing** (whole photograph
+resized to 64×64, argmax, no rejection) for comparison: **7.69%** versus the product
+pipeline's 3.85%. That is 2 correct out of 26 against 1 out of 26.
+
+**This is not evidence that the legacy framing is better.** With n = 26 a one-image
+difference is noise, and the legacy path has no rejection at all — it names a letter
+for every input, including the three frames where no hand was present. It is reported
+because it happened, not because it means anything. A comparison of the two framings
+requires a model with signal; that is part of the v2 evaluation.
+
 **Conclusion: the inherited weights are unusable. They were not reused on merit;
 they were reused by default, and the default was wrong.**
 

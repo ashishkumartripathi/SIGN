@@ -109,13 +109,40 @@ performs at chance.
 
 ---
 
-## 5. Latency
+## 5. Latency — measured, and it is a blocker
 
-Not reported. The only measurements available came from a run whose predictions were
-meaningless, and the NumPy/Keras backend choice changes the figure. Latency will be
-measured as part of the v2 evaluation. `training/evaluate.py` already computes p50,
-p95, mean and per-stage timings; only the numbers are withheld pending a model worth
-measuring.
+Taken from the same 26-image run, `keras` inference backend, single image at a time
+(~447 × 407 source, MediaPipe + 64×64 CNN):
+
+| Metric | Value |
+|---|---|
+| p50 end-to-end | **1073.97 ms** |
+| p95 end-to-end | **1483.67 ms** |
+
+Cross-checked over HTTP in the live server: 1309.74 ms for a multipart upload,
+1058.64 ms for a JSON data-URI frame. The two paths agree, so the figure is real and
+not an artefact of the harness.
+
+**Consequence: the 4 fps camera loop cannot be sustained.** The frontend requests a
+frame every 250 ms, and `useRecognition` refuses to overlap requests, so the effective
+rate degrades to roughly 1 fps and the stability window takes ~3 s instead of ~0.75 s.
+The product still functions, but it is sluggish — and the client-side "frames
+classified" counter will expose this immediately in a real session.
+
+The likely causes, in order of suspicion:
+
+1. `keras` backend per-call overhead on CPU (eager invocation, thread-pool spin-up).
+2. MediaPipe graph initialisation cost on the first calls of a process.
+3. No warm-up at startup — the pool is built but never exercised before the first
+   user request.
+
+Untested fixes, all cheap: force the `numpy` backend (`SIGNARY_INFERENCE_BACKEND=numpy`)
+and compare; set `tf.config.threading` explicitly; run a warm-up inference per engine
+during `RecognitionService.start()`.
+
+This corrects an earlier statement in this report and in conversation that latency was
+"not reported" and implied to be ~100 ms. It is ~1.07 s. The number is now the
+measured one.
 
 ---
 
