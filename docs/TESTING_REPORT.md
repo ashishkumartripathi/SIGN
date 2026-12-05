@@ -1,6 +1,6 @@
 # Signary — Testing & Verification Report
 
-Last updated: **2026-12-05** (Mission 03: Recognition Reliability). All results below strictly separate **Verified**, **Synthetic-only / Partially verified**, **Not verified**, and **Failed** checks based solely on direct runs in this workspace.
+Last updated: **2026-12-05** (Mission 04: Vocabulary Readiness on `feature/mission-04-vocabulary-readiness`). All results below strictly separate **Verified**, **Synthetic-only / Partially verified**, **Not verified**, and **Failed** checks based solely on direct runs in this worktree.
 
 ---
 
@@ -11,7 +11,7 @@ Command (`backend/`):
 ```powershell
 ..\.venv\Scripts\python.exe -m pytest -v
 ```
-Result: **`98 passed, 1 warning in 44.05s`** (Python `3.13.9`, `pytest 9.2.0`; warning is upstream `fastapi/telemetry/_api.py` `DeprecationWarning` on `opentelemetry._logs`).
+Result: **`102 passed, 1 warning in 102.73s`** (Python `3.13.9`, `pytest 9.2.0`; warning is upstream `fastapi/telemetry/_api.py` `DeprecationWarning` on `opentelemetry._logs`).
 
 | File | Passed | Coverage |
 | --- | --- | --- |
@@ -24,6 +24,7 @@ Result: **`98 passed, 1 warning in 44.05s`** (Python `3.13.9`, `pytest 9.2.0`; w
 | `tests/test_training_and_dataset.py` | `5` | Refusing promotion of failed CNN, consent & traversal/duplicate checks, group split without subject/session leakage, `train_landmark` + promotion + rollback, operator boundary & zero inference disk retention |
 | `tests/test_vision.py` | `22` | NaN/collapsed check, all `12` gestures (Right & Left), `16:9` / `3:4` aspect projection invariance, rotation/scale invariance, boundary separation (`closed_fist`, `open_palm`, `ok_sign`, sideways thumb, ASL `'U'` OOD rejection), `<10 ms` classifier latency regression guard |
 | `tests/test_vocabulary.py` | `9` | Vocabulary completeness, duplicate `A_aug` merge, `CORE_LANDMARK_VOCABULARY` consistency |
+| `tests/test_vocabulary_readiness.py` | `4` | Reference 19-sign readiness tally (`1` unambiguous static / `1` orientation caveat / `17` unsupported), `/api/v1/gestures` exposure, `HandDetector` second-hand discard check, participant-level multi-session split isolation |
 
 ### B. Frontend Typecheck, Unit/UI Tests & Production Build
 Commands (`frontend/`):

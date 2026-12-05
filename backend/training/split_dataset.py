@@ -176,8 +176,15 @@ def split_feature_records(
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
     seed: int = 42,
+    group_by: str = "subject",
 ) -> dict:
-    """Split manifest feature records without leaking same-session/subject samples across splits."""
+    """Split manifest feature records without leaking participant or session samples.
+
+    When ``group_by="subject"`` (the default for participant-independent evaluation)
+    and at least 3 distinct ``subject_id`` values exist, groups strictly by
+    ``subject_id`` so multi-session recordings from one participant never cross splits.
+    Falls back to ``subject_id::session_id`` when fewer than 3 participants are present.
+    """
     from collections import Counter
 
     import numpy as np
@@ -189,9 +196,17 @@ def split_feature_records(
         raise ValueError("At least 6 records are required to form train/val/test splits.")
 
     labels = np.array([r["label"] for r in records])
-    groups = np.array(
+    subject_groups = np.array([str(r.get("subject_id", "default")) for r in records])
+    session_groups = np.array(
         [f"{r.get('subject_id', 'default')}::{r.get('session_id', 's1')}" for r in records]
     )
+    if group_by == "subject" and len(set(subject_groups.tolist())) >= 3:
+        groups = subject_groups
+        group_prefix = "subject_"
+    else:
+        groups = session_groups
+        group_prefix = ""
+
     if len(set(labels.tolist())) < 2:
         raise ValueError("At least 2 distinct gesture classes are required for training.")
 
@@ -199,7 +214,7 @@ def split_feature_records(
     idx_all = np.arange(len(records))
 
     if len(unique_groups) >= 3:
-        split_strategy = "group_shuffle_split"
+        split_strategy = f"{group_prefix}group_shuffle_split"
         gss1 = GroupShuffleSplit(
             n_splits=1, test_size=(val_ratio + test_ratio), random_state=seed
         )
@@ -217,7 +232,7 @@ def split_feature_records(
             val_rel, test_rel = next(sss2.split(temp_idx, temp_labels))
             val_idx = temp_idx[val_rel]
             test_idx = temp_idx[test_rel]
-            split_strategy = "group_plus_stratified_fallback"
+            split_strategy = f"{group_prefix}group_plus_stratified_fallback"
     else:
         split_strategy = "stratified_sample_fallback_single_group"
         min_count = min(Counter(labels).values())

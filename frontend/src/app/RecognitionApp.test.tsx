@@ -166,7 +166,15 @@ describe('RecognitionApp UX states and failure handling', () => {
 
     const predictSpy = vi.spyOn(api, 'predictImage')
       .mockResolvedValueOnce(makePrediction({ status: 'no_hand', rejection: { reason: 'no_hand_detected', confidenceAccepted: false } }))
-      .mockResolvedValueOnce(makePrediction({ status: 'uncertain', confidence: 0.45, margin: 0.05, rejection: { reason: 'unsupported_or_low_confidence', confidenceAccepted: false } }))
+      .mockResolvedValueOnce(
+        makePrediction({
+          status: 'uncertain',
+          confidence: 0.45,
+          margin: 0.05,
+          hand: { detected: true, count: 2, handedness: 'Right', score: 0.9, bbox: null, tooSmall: false },
+          rejection: { reason: 'unsupported_or_low_confidence', confidenceAccepted: false },
+        }),
+      )
       .mockRejectedValueOnce(new ApiError(400, 'image_decode_failed', 'Corrupt image payload', 'req-12345678'))
 
     const { container } = render(
@@ -188,6 +196,7 @@ describe('RecognitionApp UX states and failure handling', () => {
     await user.upload(input, file2)
     await waitFor(() => expect(predictSpy).toHaveBeenCalledTimes(2))
     expect(screen.getAllByText(/below the acceptance certainty threshold/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/2 hands · primary only/i)).toBeInTheDocument()
 
     const file3 = new File(['bad'], 'corrupt.png', { type: 'image/png' })
     await user.upload(input, file3)

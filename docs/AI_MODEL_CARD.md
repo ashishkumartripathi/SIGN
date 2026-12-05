@@ -27,6 +27,7 @@ Signary registers and surfaces three recognition engines. Only **`signary-landma
 ### Supported Vocabulary (`CORE_LANDMARK_VOCABULARY`, 12 static gestures)
 - Words (11): `open_palm` (`HELLO`), `closed_fist` (`STOP`), `thumbs_up` (`YES`), `thumbs_down` (`NO`), `ok_sign` (`OK`), `peace_sign` (`PEACE`), `pointing_index` (`ATTENTION`), `three_fingers` (`THREE`), `four_fingers` (`FOUR`), `i_love_you` (`I LOVE YOU`), `call_me` (`CALL`).
 - Control (1): `l_sign` (` ` / space token).
+- **Scope Clarification (Mission 04 Audit)**: These 12 entries classify **static single-hand geometric shapes** that emit English display strings — they are **not** genuine ASL/ISL signs for dynamic/two-hand/body-anchored concepts (`open_palm` collides with `hello`/`stop`/`please`/`what`, and `thumbs_up`→`YES` / `closed_fist`→`STOP` are convention aliases rather than ASL signs). Against the 19-sign reference target vocabulary ([`MISSION_04_VOCABULARY_FEASIBILITY_MATRIX.md`](MISSION_04_VOCABULARY_FEASIBILITY_MATRIX.md)), only `i_love_you` is unambiguously static (`1/19`).
 
 ### Verification & Limitations (Important)
 - **Not trained ML, not calibrated**: `trained: false`, `calibrated: false`, `calibratedOn: "uncalibrated_heuristic_thresholds"`. Probability-like confidence values are geometric rule match scores, not calibrated posterior probabilities.

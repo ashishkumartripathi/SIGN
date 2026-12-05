@@ -10,7 +10,12 @@ from pydantic import ValidationError as PydanticValidationError
 from .errors import InvalidRequest, PayloadTooLarge
 from .logging_setup import get_logger
 from .schemas import FrameRequest, ImageUrlRequest
-from .vocabulary import MOTION_LETTERS, public_core_vocabulary, public_vocabulary
+from .vocabulary import (
+    MOTION_LETTERS,
+    public_core_vocabulary,
+    public_vocabulary,
+    reference_vocabulary_summary,
+)
 
 log = get_logger(__name__)
 
@@ -59,6 +64,7 @@ def gestures(
                 "total": len(core_items),
             },
             "gestures": core_items,
+            "referenceVocabulary19": reference_vocabulary_summary(),
         }
 
     if engine not in (None, "asl_cnn"):

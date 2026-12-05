@@ -54,6 +54,9 @@ export default function RecognitionPanel({
               margin {(margin * 100).toFixed(1)}
             </span>
             {prediction?.hand.detected && <span>{prediction.hand.handedness ?? 'hand'}</span>}
+            {prediction?.hand.detected && prediction.hand.count > 1 && (
+              <span className="text-warn">{prediction.hand.count} hands · primary only</span>
+            )}
             {prediction && <span>{prediction.timing.total.toFixed(0)} ms</span>}
           </div>
         </div>
