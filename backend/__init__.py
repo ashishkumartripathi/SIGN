@@ -1,1 +1,1 @@
-"""SignScribe backend package."""
+"""Signary backend package."""

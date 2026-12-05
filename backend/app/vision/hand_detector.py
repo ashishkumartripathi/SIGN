@@ -1,196 +1,290 @@
-"""MediaPipe HandLandmarker integration with multi-hand selection and ROI extraction."""
+"""Hand detection and landmark extraction.
+
+Pinned MediaPipe is 1.x, where the legacy ``mp.solutions.hands`` graph was removed
+and replaced by the **Tasks** API (``vision.HandLandmarker``). That successor is
+what this module targets; a legacy ``solutions`` path is kept as a fallback so the
+package also runs on 0.10.x deployments.
+
+Mode choice
+-----------
+The Tasks API offers IMAGE and VIDEO running modes. VIDEO mode requires a strictly
+increasing timestamp per stream and carries tracker state between calls. A server
+that receives independent HTTP requests from several clients cannot honour that
+contract: frames are dropped, reordered across clients, and uploaded images are not
+part of any stream at all. We therefore use the stateless IMAGE path for both camera
+frames and uploads, which has two benefits:
+
+* camera and upload results come from *identical* processing, so the "same
+  pipeline" claim in the product is literally true;
+* there is no cross-request tracker state to corrupt.
+
+The cost is a slightly higher per-frame latency than tracked video mode; measured
+values are in docs/AI_MODEL_CARD.md.
+"""
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
-from PIL import Image
 
-from .landmark_features import (
-    LandmarkValidationError,
-    NormalizedHandFeatures,
-    extract_landmark_features,
-)
+from ..logging_setup import get_logger
+
+log = get_logger(__name__)
 
 
-@dataclass(frozen=True)
-class HandDetectionResult:
-    """Result of running hand detection and landmark normalization on a frame."""
+@dataclass(slots=True)
+class HandObservation:
+    """What the detector saw, independent of any classification."""
 
-    detected: bool
-    hand_count: int
-    reason: str | None = None
-    features: NormalizedHandFeatures | None = None
-    roi_rgb: np.ndarray | None = None
-    roi_bbox_px: tuple[int, int, int, int] | None = None
+    present: bool
+    hand_count: int = 0
+    landmarks: np.ndarray | None = None  # (21, 3) normalised, z is relative depth
+    landmarks_px: np.ndarray | None = None  # (21, 2) pixels in the source frame
+    handedness: str | None = None
+    score: float = 0.0
+    bbox_px: tuple[int, int, int, int] | None = None  # x0, y0, x1, y1
+    too_small: bool = False
+
+    def as_public(self, frame_w: int, frame_h: int) -> dict:
+        box = None
+        if self.bbox_px:
+            x0, y0, x1, y1 = self.bbox_px
+            box = {
+                "x": round(x0 / frame_w, 4),
+                "y": round(y0 / frame_h, 4),
+                "w": round((x1 - x0) / frame_w, 4),
+                "h": round((y1 - y0) / frame_h, 4),
+            }
+        landmarks = None
+        if self.landmarks is not None:
+            # The client draws these over the preview, so they must be in the same
+            # coordinate space as the frame it sent: normalised, origin top-left.
+            landmarks = [
+                [round(float(x), 4), round(float(y), 4)] for x, y, _z in self.landmarks
+            ]
+        return {
+            "detected": self.present,
+            "count": self.hand_count,
+            "handedness": self.handedness,
+            "score": round(self.score, 4),
+            "bbox": box,
+            "tooSmall": self.too_small,
+            "landmarks": landmarks,
+        }
+
+
+EMPTY = HandObservation(present=False)
+
+
+def _square_bbox(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    frame_w: int,
+    frame_h: int,
+    padding: float,
+) -> tuple[int, int, int, int]:
+    """Turn a landmark extent into a padded square, clamped to the frame.
+
+    Square so the 64x64 resize does not anisotropically squash the hand: finger
+    length ratios are discriminative for letters like G/H/P/Q.
+    """
+    x0, x1 = float(xs.min()), float(xs.max())
+    y0, y1 = float(ys.min()), float(ys.max())
+
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    side = max(x1 - x0, y1 - y0)
+    side = max(side, 8.0)  # guard collapsed landmarks
+    side *= 1.0 + 2.0 * padding
+    half = side / 2.0
+
+    left = max(0, int(round(cx - half)))
+    top = max(0, int(round(cy - half)))
+    right = min(frame_w, int(round(cx + half)))
+    bottom = min(frame_h, int(round(cy + half)))
+
+    w, h = right - left, bottom - top
+    if w <= 0 or h <= 0:
+        return (0, 0, frame_w, frame_h)
+    if w != h:
+        # Clamping ate one axis; re-square around the surviving centre so the hand
+        # stays centred instead of being pushed into a corner.
+        side_px = min(w, h)
+        cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
+        left = int(max(0, min(frame_w - side_px, round(cx - side_px / 2))))
+        top = int(max(0, min(frame_h - side_px, round(cy - side_px / 2))))
+        right, bottom = left + side_px, top + side_px
+    return (left, top, right, bottom)
 
 
 class HandDetector:
-    """Thread-safe wrapper around MediaPipe Tasks HandLandmarker."""
+    """One landmarker instance. Not thread-safe: owned by exactly one engine."""
 
     def __init__(
         self,
-        model_path: Path,
-        max_num_hands: int = 2,
-        min_hand_detection_confidence: float = 0.55,
-        min_hand_presence_confidence: float = 0.50,
+        *,
+        model_path: Path | None,
+        detection_confidence: float,
+        tracking_confidence: float,
+        presence_confidence: float | None = None,
+        max_hands: int = 2,
+        swap_handedness: bool = True,
     ) -> None:
-        self.model_path = Path(model_path)
-        self.max_num_hands = max_num_hands
-        self.min_hand_detection_confidence = min_hand_detection_confidence
-        self.min_hand_presence_confidence = min_hand_presence_confidence
-        self._landmarker: Any = None
-        self._backend_name: str = "uninitialized"
-        self._load_error: str | None = None
+        import mediapipe as mp  # lazy: ~0.5s and noisy at import
 
-    @property
-    def is_ready(self) -> bool:
-        self._ensure_loaded()
-        return self._landmarker is not None
+        self._mp = mp
+        self._lock = threading.Lock()
+        self._swap = swap_handedness
+        self._backend = "tasks"
 
-    @property
-    def backend_name(self) -> str:
-        return self._backend_name
-
-    @property
-    def load_error(self) -> str | None:
-        return self._load_error
-
-    def _ensure_loaded(self) -> None:
-        if self._landmarker is not None or self._load_error is not None:
-            return
-        if not self.model_path.exists():
-            self._load_error = f"MediaPipe task asset not found at {self.model_path}"
-            return
-
+        options = None
         try:
-            import mediapipe as mp
-            from mediapipe.tasks import python as mp_python
-            from mediapipe.tasks.python import vision as mp_vision
+            from mediapipe.tasks import python as mp_tasks
+            from mediapipe.tasks.python import vision
 
-            base_options = mp_python.BaseOptions(
-                model_asset_path=str(self.model_path.resolve())
-            )
-            options = mp_vision.HandLandmarkerOptions(
-                base_options=base_options,
-                running_mode=mp_vision.RunningMode.IMAGE,
-                num_hands=self.max_num_hands,
-                min_hand_detection_confidence=self.min_hand_detection_confidence,
-                min_hand_presence_confidence=self.min_hand_presence_confidence,
-            )
-            self._mp = mp
-            self._landmarker = mp_vision.HandLandmarker.create_from_options(options)
-            self._backend_name = f"mediapipe_tasks_{getattr(mp, '__version__', 'unknown')}"
-        except Exception as exc:  # pragma: no cover - environment dependency guard
-            self._load_error = f"{type(exc).__name__}: {exc}"
-
-    def detect(self, rgb_image: np.ndarray) -> HandDetectionResult:
-        """Detect hands in an RGB uint8 image and extract primary hand features + ROI crop."""
-        self._ensure_loaded()
-        if self._landmarker is None:
-            raise RuntimeError(self._load_error or "HandLandmarker failed to initialize.")
-
-        mp_image = self._mp.Image(
-            image_format=self._mp.ImageFormat.SRGB,
-            data=np.ascontiguousarray(rgb_image, dtype=np.uint8),
-        )
-        result = self._landmarker.detect(mp_image)
-        hand_landmarks_list = getattr(result, "hand_landmarks", None) or []
-        handedness_list = getattr(result, "handedness", None) or []
-
-        if not hand_landmarks_list:
-            return HandDetectionResult(
-                detected=False,
-                hand_count=0,
-                reason="no_hand_detected",
-            )
-
-        candidates: list[NormalizedHandFeatures] = []
-        for idx, raw_lms in enumerate(hand_landmarks_list):
-            coords = [(float(lm.x), float(lm.y), float(lm.z)) for lm in raw_lms]
-            handed_label = "Right"
-            if idx < len(handedness_list) and handedness_list[idx]:
-                cat = handedness_list[idx][0]
-                handed_label = getattr(cat, "category_name", None) or getattr(
-                    cat, "display_name", "Right"
+            if model_path is None or not Path(model_path).exists():
+                raise FileNotFoundError(
+                    "hand_landmarker.task not found; run scripts/fetch_models.py"
                 )
-            try:
-                feats = extract_landmark_features(coords, handedness=handed_label)
-                candidates.append(feats)
-            except LandmarkValidationError:
-                continue
-
-        if not candidates:
-            return HandDetectionResult(
-                detected=False,
-                hand_count=len(hand_landmarks_list),
-                reason="invalid_landmarks",
+            options = vision.HandLandmarkerOptions(
+                base_options=mp_tasks.BaseOptions(model_asset_path=str(model_path)),
+                running_mode=vision.RunningMode.IMAGE,
+                num_hands=max_hands,
+                min_hand_detection_confidence=detection_confidence,
+                min_hand_presence_confidence=presence_confidence
+                if presence_confidence is not None
+                else detection_confidence,
+                min_tracking_confidence=tracking_confidence,
             )
-
-        # Select primary hand by largest bounding box area
-        primary = max(candidates, key=lambda f: f.bbox_area)
-        if primary.bbox_area < 0.004:
-            return HandDetectionResult(
-                detected=False,
-                hand_count=len(candidates),
-                reason="hand_too_small",
+            self._landmarker = vision.HandLandmarker.create_from_options(options)
+            self._mp_format = mp.ImageFormat.SRGB
+        except Exception:
+            # Older mediapipe (0.10.x) keeps the legacy graph API.
+            legacy_hands = getattr(getattr(mp, "solutions", None), "hands", None)
+            if legacy_hands is None:
+                raise
+            log.warning("falling back to legacy mediapipe solutions API")
+            self._backend = "solutions"
+            self._legacy = legacy_hands.Hands(
+                static_image_mode=True,
+                max_num_hands=max_hands,
+                min_detection_confidence=detection_confidence,
+                min_tracking_confidence=tracking_confidence,
+                model_complexity=1,
             )
-
-        roi_rgb, roi_bbox_px = self._extract_square_roi(rgb_image, primary.bbox_norm)
-        return HandDetectionResult(
-            detected=True,
-            hand_count=len(candidates),
-            features=primary,
-            roi_rgb=roi_rgb,
-            roi_bbox_px=roi_bbox_px,
-        )
-
-    @staticmethod
-    def _extract_square_roi(
-        rgb_image: np.ndarray,
-        bbox_norm: tuple[float, float, float, float],
-        padding_ratio: float = 0.28,
-        target_size: int = 128,
-    ) -> tuple[np.ndarray, tuple[int, int, int, int]]:
-        """Crop a padded square region around the detected hand landmarks."""
-        h, w, _ = rgb_image.shape
-        x_min, y_min, x_max, y_max = bbox_norm
-        bw = max(x_max - x_min, 0.05) * w
-        bh = max(y_max - y_min, 0.05) * h
-        side = max(bw, bh) * (1.0 + 2.0 * padding_ratio)
-        cx = ((x_min + x_max) * 0.5) * w
-        cy = ((y_min + y_max) * 0.5) * h
-
-        left = max(0, int(round(cx - side * 0.5)))
-        top = max(0, int(round(cy - side * 0.5)))
-        right = min(w, int(round(cx + side * 0.5)))
-        bottom = min(h, int(round(cy + side * 0.5)))
-
-        if right <= left or bottom <= top:
-            resized = np.asarray(
-                Image.fromarray(rgb_image).resize((target_size, target_size)),
-                dtype=np.uint8,
-            )
-            return resized, (0, 0, w, h)
-
-        crop = rgb_image[top:bottom, left:right]
-        # Pad non-square edge crops cleanly with border replication/neutral gray to avoid distortion
-        ch, cw, _ = crop.shape
-        max_dim = max(ch, cw)
-        square = np.full((max_dim, max_dim, 3), 128, dtype=np.uint8)
-        y_off = (max_dim - ch) // 2
-        x_off = (max_dim - cw) // 2
-        square[y_off : y_off + ch, x_off : x_off + cw] = crop
-        resized = np.asarray(
-            Image.fromarray(square).resize((target_size, target_size), Image.Resampling.BILINEAR),
-            dtype=np.uint8,
-        )
-        return resized, (left, top, right, bottom)
 
     def close(self) -> None:
-        if self._landmarker is not None and hasattr(self._landmarker, "close"):
-            self._landmarker.close()
-            self._landmarker = None
+        target = getattr(self, "_landmarker", None) or getattr(self, "_legacy", None)
+        try:
+            target.close()  # type: ignore[union-attr]
+        except Exception:  # pragma: no cover - teardown best effort
+            log.warning("hand detector close failed", exc_info=True)
+
+    # -- internals ---------------------------------------------------------
+    def _swap_label(self, label: str | None) -> str | None:
+        if not self._swap or label is None:
+            return label
+        # MediaPipe's handedness assumes horizontally mirrored (selfie) input. The
+        # browser sends the unmirrored sensor frame, so the physical hand is the
+        # opposite of the reported one.
+        if label == "Left":
+            return "Right"
+        if label == "Right":
+            return "Left"
+        return label
+
+    def _from_tasks(self, results, rgb: np.ndarray) -> HandObservation:
+        hands = getattr(results, "hand_landmarks", None) or []
+        if not hands:
+            return HandObservation(present=False)
+
+        frame_h, frame_w = rgb.shape[:2]
+        best_idx, best_score = 0, -1.0
+        handedness_list = getattr(results, "handedness", None) or []
+        for index, categories in enumerate(handedness_list):
+            if not categories:
+                continue
+            score = float(categories[0].score)
+            if score > best_score:
+                best_idx, best_score = index, score
+
+        chosen = hands[best_idx]
+        raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen], dtype=np.float32)
+        if raw.shape != (21, 3) or not np.isfinite(raw).all():
+            log.warning("discarding malformed landmark matrix", extra={"shape": list(raw.shape)})
+            return HandObservation(present=False)
+
+        label = None
+        if best_idx < len(handedness_list) and handedness_list[best_idx]:
+            label = self._swap_label(handedness_list[best_idx][0].category_name)
+
+        xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
+        ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+        return HandObservation(
+            present=True,
+            hand_count=len(hands),
+            landmarks=raw,
+            landmarks_px=np.stack([xs, ys], axis=1),
+            handedness=label,
+            score=best_score if best_score > 0 else 0.0,
+            bbox_px=_square_bbox(xs, ys, frame_w, frame_h, padding=0.0),
+        )
+
+    def _from_solutions(self, results, rgb: np.ndarray) -> HandObservation:
+        if not results.multi_hand_landmarks:
+            return HandObservation(present=False)
+        frame_h, frame_w = rgb.shape[:2]
+        best_idx, best_score = 0, -1.0
+        handedness_list = getattr(results, "multi_handedness", None) or []
+        for index, handed in enumerate(handedness_list):
+            score = float(handed.classification[0].score)
+            if score > best_score:
+                best_idx, best_score = index, score
+
+        chosen = results.multi_hand_landmarks[best_idx]
+        raw = np.array([[lm.x, lm.y, lm.z] for lm in chosen.landmark], dtype=np.float32)
+        if raw.shape != (21, 3) or not np.isfinite(raw).all():
+            return HandObservation(present=False)
+
+        label = None
+        if best_idx < len(handedness_list):
+            label = self._swap_label(handedness_list[best_idx].classification[0].label)
+
+        xs = np.clip(raw[:, 0] * frame_w, 0, frame_w - 1)
+        ys = np.clip(raw[:, 1] * frame_h, 0, frame_h - 1)
+        return HandObservation(
+            present=True,
+            hand_count=len(results.multi_hand_landmarks),
+            landmarks=raw,
+            landmarks_px=np.stack([xs, ys], axis=1),
+            handedness=label,
+            score=best_score,
+            bbox_px=_square_bbox(xs, ys, frame_w, frame_h, padding=0.0),
+        )
+
+    # -- public ------------------------------------------------------------
+    def detect(self, rgb: np.ndarray) -> HandObservation:
+        """Run detection on an RGB uint8 frame."""
+        if rgb.ndim != 3 or rgb.shape[2] != 3:
+            raise ValueError("detect() expects an (H, W, 3) RGB array")
+        height, width = rgb.shape[:2]
+        if width < 16 or height < 16:
+            return EMPTY
+
+        buffer = np.ascontiguousarray(rgb)
+        with self._lock:
+            if self._backend == "tasks":
+                image = self._mp.Image(image_format=self._mp_format, data=buffer)
+                results = self._landmarker.detect(image)
+                observation = self._from_tasks(results, buffer)
+            else:
+                results = self._legacy.process(buffer)
+                observation = self._from_solutions(results, buffer)
+
+        if observation.present and observation.bbox_px:
+            x0, y0, x1, y1 = observation.bbox_px
+            if (x1 - x0) < 40 or (y1 - y0) < 40:
+                observation.too_small = True
+        return observation

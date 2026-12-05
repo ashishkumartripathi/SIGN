@@ -1,22 +1,30 @@
-"""Entrypoint for running the SignScribe backend server."""
+"""Uvicorn launcher for the Signary FastAPI application (port 8000)."""
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
-# Ensure repository root is importable when executed as `python backend/run.py`
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+import uvicorn
 
-from backend.app import create_app
-from backend.app.config import get_settings
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-settings = get_settings()
-app = create_app(settings)
+
+def main() -> None:
+    host = os.environ.get("SIGNARY_HOST", "127.0.0.1")
+    port = int(os.environ.get("SIGNARY_PORT", "8000"))
+    debug = os.environ.get("SIGNARY_DEBUG", "false").strip().lower() in {"1", "true", "yes"}
+    uvicorn.run(
+        "app.main:app",
+        host=host,
+        port=port,
+        reload=debug,
+        log_level=os.environ.get("SIGNARY_LOG_LEVEL", "info").lower(),
+    )
+
 
 if __name__ == "__main__":
-    # Warm up MediaPipe HandLandmarker at startup so the first HTTP request is fast.
-    _ = app.extensions["signscribe"]["engine"].hand_detector.is_ready
-    app.run(host=settings.host, port=settings.port, debug=settings.debug)
+    main()

@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..config import Settings
 from ..vision.hand_detector import HandDetector
-from ..vision.image_io import ValidatedImage
+from ..vision.landmark_features import LandmarkValidationError, extract_landmark_features
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -47,7 +47,6 @@ class DatasetStore:
     def __init__(self, settings: Settings, hand_detector: HandDetector) -> None:
         self.settings = settings
         self.raw_root = (settings.data_dir / "raw").resolve()
-        self.raw_root.mkdir(parents=True, exist_ok=True)
         self.hand_detector = hand_detector
 
     def _dataset_dir(self, dataset_id: str) -> Path:
@@ -108,9 +107,10 @@ class DatasetStore:
 
     def add_sample(
         self,
+        *,
         dataset_id: str,
         label: str,
-        validated_image: ValidatedImage,
+        rgb: np.ndarray,
         consent_granted: bool,
         subject_id: str = "local_user",
         session_id: str = "session_1",
@@ -129,34 +129,47 @@ class DatasetStore:
         safe_subject = validate_safe_identifier(subject_id, "subject_id")
         safe_session = validate_safe_identifier(session_id, "session_id")
 
-        detection = self.hand_detector.detect(validated_image.rgb)
-        if not detection.detected or detection.features is None:
+        obs = self.hand_detector.detect(rgb)
+        if not obs.present or obs.landmarks is None:
             raise DatasetError(
                 "sample_validation_failed",
-                f"Sample rejected: {detection.reason or 'no valid hand detected'}.",
+                "Sample rejected: no valid hand detected.",
                 422,
             )
-        if detection.features.edge_clipped:
+        if obs.too_small:
+            raise DatasetError(
+                "sample_too_small",
+                "Sample rejected: hand is too small in the frame.",
+                422,
+            )
+
+        try:
+            feats = extract_landmark_features(
+                obs.landmarks, handedness=obs.handedness or "Right"
+            )
+        except LandmarkValidationError as exc:
+            raise DatasetError("sample_validation_failed", str(exc), 422) from exc
+
+        if feats.edge_clipped:
             raise DatasetError(
                 "sample_edge_clipped",
                 "Sample rejected: hand landmarks are clipped against the frame border. Center your hand and retry.",
                 422,
             )
 
+        self.raw_root.mkdir(parents=True, exist_ok=True)
         ds_dir = self._dataset_dir(safe_dataset)
         label_dir = ds_dir / safe_label
         label_dir.mkdir(parents=True, exist_ok=True)
 
-        # Canonical PNG encoding for consistent hashing and lossless storage
         buf = io.BytesIO()
-        Image.fromarray(validated_image.rgb).save(buf, format="PNG")
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
         png_bytes = buf.getvalue()
         image_sha256 = hashlib.sha256(png_bytes).hexdigest()
 
-        feature_vec = detection.features.feature_vector.tolist()
-        canonical_flat = detection.features.canonical_coords.reshape(-1)
+        feature_vec = feats.feature_vector.tolist()
+        canonical_flat = feats.canonical_coords.reshape(-1)
 
-        # Duplicate check against existing samples for the same label
         manifest_path = self._manifest_path(safe_dataset)
         if not allow_duplicates and manifest_path.exists():
             with open(manifest_path, "r", encoding="utf-8") as f:
@@ -173,14 +186,17 @@ class DatasetStore:
                         )
                     if rec.get("label") == safe_label and "feature_vector" in rec:
                         prev_canon = np.asarray(rec["feature_vector"][:63], dtype=np.float32)
-                        pose_dist = float(np.linalg.norm(canonical_flat - prev_canon) / np.sqrt(63.0))
+                        pose_dist = float(
+                            np.linalg.norm(canonical_flat - prev_canon) / np.sqrt(63.0)
+                        )
                         if pose_dist < 0.025:
                             raise DatasetError(
                                 "near_duplicate_pose",
-                                "Near-identical hand pose already captured for this label. Vary angle, distance, or lighting slightly.",
+                                "Near-identical hand pose already captured for this label. Vary angle or distance slightly.",
                                 409,
                             )
 
+        height, width = rgb.shape[:2]
         sample_id = f"{safe_label}_{uuid.uuid4().hex[:12]}"
         img_rel = Path(safe_label) / f"{sample_id}.png"
         img_abs = (ds_dir / img_rel).resolve()
@@ -196,11 +212,11 @@ class DatasetStore:
             "label": safe_label,
             "subject_id": safe_subject,
             "session_id": safe_session,
-            "handedness": detection.features.handedness,
+            "handedness": feats.handedness,
             "image_path": str(img_rel).replace("\\", "/"),
             "image_sha256": image_sha256,
-            "width": validated_image.width,
-            "height": validated_image.height,
+            "width": int(width),
+            "height": int(height),
             "feature_vector": [round(float(v), 6) for v in feature_vec],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -212,7 +228,7 @@ class DatasetStore:
             "sample_id": sample_id,
             "dataset_id": safe_dataset,
             "label": safe_label,
-            "handedness": detection.features.handedness,
+            "handedness": feats.handedness,
             "image_sha256": image_sha256,
             "created_at": record["created_at"],
         }

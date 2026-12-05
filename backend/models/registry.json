@@ -1,68 +1,116 @@
 {
-  "active": {
-    "landmark_core": "landmark-core-v1.0.0",
+  "schemaVersion": 2,
+  "active": "signary-landmark-core-v1",
+  "activeByEngine": {
+    "landmark_core": "signary-landmark-core-v1",
     "landmark_ml": null,
-    "asl_cnn": "legacy-asl-cnn-v1.0.0-audited"
+    "asl_cnn": null
   },
   "history": [],
   "models": [
     {
-      "version": "legacy-asl-cnn-v1.0.0-audited",
-      "model_family": "asl_cnn",
-      "created_at": "2026-12-05T07:34:10.937201+00:00",
-      "dataset_version": "upstream-asl-alphabet-unknown-provenance",
-      "classes": [
-        "A",
-        "B",
-        "C",
-        "D",
-        "E",
-        "F",
-        "G",
-        "H",
-        "I",
-        "J",
-        "K",
-        "L",
-        "M",
-        "N",
-        "O",
-        "P",
-        "Q",
-        "R",
-        "S",
-        "T",
-        "U",
-        "V",
-        "W",
-        "X",
-        "Y",
-        "Z",
-        "del",
-        "space"
-      ],
-      "metrics": {
-        "note": "Upstream weights reused from 314Harsh/Sign-Language-Translator; uncalibrated raw dataset metrics were not published upstream.",
-        "validated_on_local_holdout": false
-      },
-      "training_config": {
-        "architecture": "Sequential Conv2D(32)->Conv2D(64)->Conv2D(128)->Dense(128)->Dense(30)",
-        "input_size": [
-          64,
-          64,
-          3
-        ],
-        "runtime_wrappers": [
-          "MediaPipe HandLandmarker ROI crop",
-          "A_aug folded into A",
-          "confidence + top-2 margin rejection"
-        ]
-      },
-      "artifact_path": "legacy_asl_cnn/sign_language_model.h5",
-      "manifest_path": "legacy_asl_cnn/labels.json",
-      "sha256": "271becca6c79222a7b4dea08e6bfe5f81a8f8895193cba65ced76abdbc571d5c",
+      "id": "signary-landmark-core-v1",
+      "version": "1.0.0",
+      "modelFamily": "landmark_core",
+      "engineType": "deterministic_geometric_rules",
+      "displayName": "Signary Landmark Core v1 (deterministic anatomical geometry)",
+      "architecture": "MediaPipe 21-landmark normalization -> anatomical extension/angle/pinch rules -> conjunctive OOD scoring",
+      "inputSize": 21,
+      "status": "active",
+      "usable": true,
       "validated": true,
-      "status": "active"
+      "trained": false,
+      "calibrated": false,
+      "createdAt": "2026-12-05T00:00:00Z",
+      "rawClasses": [
+        "open_palm",
+        "closed_fist",
+        "thumbs_up",
+        "thumbs_down",
+        "ok_sign",
+        "peace_sign",
+        "pointing_index",
+        "three_fingers",
+        "four_fingers",
+        "i_love_you",
+        "call_me",
+        "l_sign"
+      ],
+      "provenance": {
+        "origin": "Original deterministic geometric baseline authored in Signary",
+        "license": "MIT",
+        "trainingSet": "None — deterministic geometric rules (not a trained ML model)"
+      },
+      "metrics": {
+        "syntheticBenchmark": {
+          "sampleCount": 120,
+          "accuracy": 1.0,
+          "medianLatencyMs": 2.61,
+          "p95LatencyMs": 3.495,
+          "note": "Synthetic perturbed landmark poses across 12 classes; NOT a human webcam evaluation."
+        },
+        "humanCorpusEvaluation": null
+      },
+      "decisionPolicy": {
+        "confidenceThreshold": 0.62,
+        "marginThreshold": 0.14,
+        "calibratedOn": "uncalibrated_heuristic_thresholds"
+      },
+      "notes": "Deterministic anatomical rules over 21 normalized MediaPipe landmarks for 12 static communication gestures. Not a trained ML model and not calibrated on a human corpus."
+    },
+    {
+      "id": "signary-cnn-v1",
+      "version": "1.0.0",
+      "modelFamily": "asl_cnn",
+      "engineType": "cnn_image_classifier",
+      "displayName": "Signary CNN v1 (inherited weights — FAILED EVALUATION)",
+      "architecture": "Conv2D(32,3x3)-MaxPool-Conv2D(64,3x3)-MaxPool-Conv2D(128,3x3)-MaxPool-Flatten-Dense(128)-Dropout(0.5)-Dense(30,softmax)",
+      "inputSize": 64,
+      "status": "failed_evaluation",
+      "usable": false,
+      "validated": false,
+      "trained": true,
+      "calibrated": false,
+      "createdAt": "not-recorded",
+      "artifactDir": "signary-cnn-v1",
+      "artifacts": {
+        "keras": "model.h5",
+        "labels": "labels.json",
+        "tflite": "model.tflite"
+      },
+      "rawClasses": [
+        "A", "A_aug", "B", "C", "D", "E", "F", "G", "H", "I",
+        "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+        "T", "U", "V", "W", "X", "Y", "Z", "del", "nothing", "space"
+      ],
+      "sha256": {
+        "keras": "271becca6c79222a7b4dea08e6bfe5f81a8f8895193cba65ced76abdbc571d5c",
+        "labels": "597b2041ffdcf5c1fdae0014592d65f6e75c139482c85efc46e7b8abba37c50a"
+      },
+      "provenance": {
+        "origin": "Inherited weights from github.com/314Harsh/Sign-Language-Translator",
+        "license": "MIT (Copyright (c) 2025 314Harsh)",
+        "modifications": "Weights unmodified. Hand-crop framing applied upstream; marked unusable after failing external evaluation.",
+        "trainingSet": "Inferred from the 30-way class list: Kaggle 'ASL Alphabet' style classes (A-Z, del, nothing, space) plus an augmented duplicate of 'A'.",
+        "framework": "Keras 3.11.3 / TensorFlow",
+        "trainedBy": "Original repository author (training configuration not recorded in the artefact)"
+      },
+      "metrics": {
+        "evaluatedAt": "2026-12-05",
+        "dataset": "Marxulia/asl_sign_languages_alphabets_v03",
+        "sampleCount": 26,
+        "top1Accuracy": 0.0385,
+        "coverage": 0.6923,
+        "accuracyWhenAnswered": 0.0556,
+        "note": "Chance-level performance (1/26) confirmed across an 18-variant preprocessing sweep. Marked unusable; blocked from promotion."
+      },
+      "decisionPolicy": {
+        "confidenceThreshold": 0.55,
+        "marginThreshold": 0.2,
+        "unknownFloor": 0.33,
+        "calibratedOn": "failed_evaluation_unusable"
+      },
+      "notes": "UNUSABLE: Scored 3.85% top-1 accuracy (1/26, chance) on external evaluation corpus. Kept only for diagnostic comparison and audit traceability; blocked from promotion."
     }
   ]
 }

@@ -2,20 +2,29 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SignScribe — Accessible Hand Gesture Recognition Studio</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Signary — Static hand-gesture recognition</title>
     <meta
       name="description"
-      content="SignScribe translates a documented vocabulary of static hand gestures into structured text using MediaPipe 21-landmark geometry, calibrated ML, and privacy-first local processing."
+      content="Signary recognises 12 static hand gestures from 21 MediaPipe landmarks on your camera and turns them into text, with honest confidence and zero-retention live inference."
     />
+    <meta name="theme-color" content="#F6F4EF" />
+    <meta name="color-scheme" content="light" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:title" content="Signary — Static hand-gesture recognition" />
+    <meta
+      property="og:description"
+      content="A browser-based static hand-gesture recogniser over 21 MediaPipe landmarks with explicit rejection of uncertain signs."
+    />
+    <meta property="og:type" content="website" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
       rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
     />
   </head>
-  <body class="bg-[#FAF9F6] text-[#111827] antialiased selection:bg-[#1D4ED8]/15 selection:text-[#1E40AF]">
+  <body class="bg-paper text-ink antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

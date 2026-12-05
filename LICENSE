@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 SignScribe Contributors (Ashish Kumar Tripathi)
+Copyright (c) 2026 Signary Contributors (Ashish Kumar Tripathi)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -21,6 +21,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ---
-Note: Portions of the legacy ASL CNN artifact and initial label mapping are derived
-from 314Harsh/Sign-Language-Translator (MIT License, Copyright (c) 2025 314Harsh).
-See THIRD_PARTY_NOTICES.md for full upstream and third-party attributions.
+Note: Upstream artefacts and reference source files in legacy/ originate from
+314Harsh/Sign-Language-Translator (MIT License, Copyright (c) 2025 314Harsh).
+See docs/THIRD_PARTY_NOTICES.md and legacy/LICENSE for full attribution.

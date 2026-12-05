@@ -1,130 +1,146 @@
-"""Shared fixtures and anatomical 21-landmark builders for SignScribe tests."""
+"""Shared test fixtures.
+
+Tests never load the real detector: MediaPipe graphs are slow to construct and
+would make the suite depend on the host's CPU. Detection is therefore faked at the
+seam, while classification, decision logic, ingestion and HTTP behaviour are all
+exercised for real. A separate ``integration`` marker covers the genuine artefact.
+"""
 
 from __future__ import annotations
 
 import io
-import math
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from backend.app import create_app
-from backend.app.config import Settings
+from app.config import Settings
 
 
-def make_hand_landmarks(
-    extended: dict[str, bool],
-    thumb_up: bool = False,
-    thumb_down: bool = False,
-    pinch_thumb_index: bool = False,
-    spread: float = 0.08,
-    angle_deg: float = 0.0,
-    scale: float = 1.0,
-    offset: tuple[float, float] = (0.5, 0.72),
-    mirror_x: bool = False,
-) -> np.ndarray:
-    """Construct anatomically plausible 21 (x, y, z) landmarks in [0, 1] image coordinates."""
-    # Base local coordinates around wrist=(0, 0), palm pointing upward (-Y in image coords)
-    pts = np.zeros((21, 3), dtype=np.float32)
+def make_image(width: int = 160, height: int = 120, color: tuple[int, int, int] = (200, 190, 180)) -> np.ndarray:
+    """A deterministically patterned image, so crops are distinguishable."""
+    array = np.zeros((height, width, 3), dtype=np.uint8)
+    array[:, :] = color
+    array[height // 4 : height // 2, width // 4 : width // 2] = (40, 60, 50)
+    return array
 
-    # Finger MCP bases
-    mcp_x = {"index": -0.055, "middle": -0.015, "ring": 0.025, "pinky": 0.065}
-    mcp_y = {"index": -0.17, "middle": -0.18, "ring": -0.17, "pinky": -0.155}
-    lengths = {"index": 0.055, "middle": 0.062, "ring": 0.057, "pinky": 0.046}
-    indices = {
-        "index": (5, 6, 7, 8),
-        "middle": (9, 10, 11, 12),
-        "ring": (13, 14, 15, 16),
-        "pinky": (17, 18, 19, 20),
-    }
 
-    for idx_pos, name in enumerate(["index", "middle", "ring", "pinky"]):
-        mcp, pip, dip, tip = indices[name]
-        bx, by = mcp_x[name], mcp_y[name]
-        seg = lengths[name]
-        pts[mcp] = [bx, by, 0.0]
-        fan = (idx_pos - 1.5) * spread
-        if extended.get(name, False):
-            pts[pip] = [bx + fan * 0.35, by - seg, 0.0]
-            pts[dip] = [bx + fan * 0.70, by - seg * 1.85, 0.0]
-            pts[tip] = [bx + fan * 1.05, by - seg * 2.65, 0.0]
-        else:
-            # Curled back toward palm
-            pts[pip] = [bx, by - seg * 0.55, -0.02]
-            pts[dip] = [bx, by + seg * 0.15, -0.04]
-            pts[tip] = [bx, by + seg * 0.65, -0.03]
+def encode(array: np.ndarray, fmt: str = "PNG") -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(array, mode="RGB").save(buffer, format=fmt)
+    return buffer.getvalue()
 
-    # Thumb landmarks (1, 2, 3, 4)
-    pts[1] = [-0.045, -0.045, 0.0]
-    pts[2] = [-0.08, -0.095, 0.0]
-    if pinch_thumb_index:
-        # Override index into gentle curve meeting thumb tip
-        pts[6] = [-0.065, -0.21, -0.01]
-        pts[7] = [-0.075, -0.18, -0.02]
-        pts[8] = [-0.085, -0.15, -0.02]
-        pts[3] = [-0.09, -0.125, -0.01]
-        pts[4] = [-0.086, -0.148, -0.02]
-    elif thumb_up:
-        pts[2] = [-0.06, -0.13, 0.0]
-        pts[3] = [-0.06, -0.21, 0.0]
-        pts[4] = [-0.06, -0.29, 0.0]
-    elif thumb_down:
-        pts[1] = [-0.04, 0.04, 0.0]
-        pts[2] = [-0.06, 0.11, 0.0]
-        pts[3] = [-0.06, 0.19, 0.0]
-        pts[4] = [-0.06, 0.27, 0.0]
-    elif extended.get("thumb", False):
-        pts[3] = [-0.135, -0.13, 0.0]
-        pts[4] = [-0.185, -0.165, 0.0]
-    else:
-        # Tucked across palm
-        pts[3] = [-0.03, -0.11, -0.02]
-        pts[4] = [0.02, -0.12, -0.03]
 
-    if mirror_x:
-        pts[:, 0] = -pts[:, 0]
-
-    # Apply rotation & scale, then translate to image offset
-    rad = math.radians(angle_deg)
-    c, s = math.cos(rad), math.sin(rad)
-    rot_xy = np.stack(
-        [pts[:, 0] * c - pts[:, 1] * s, pts[:, 0] * s + pts[:, 1] * c],
-        axis=1,
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(
+        model_dir=Path(__file__).resolve().parent.parent / "models",
+        static_dir=None,
+        docs_dir=tmp_path / "docs",
+        data_dir=tmp_path / "data",
+        log_json=False,
+        log_level="CRITICAL",
+        max_upload_bytes=64 * 1024,
+        max_frame_bytes=32 * 1024,
+        max_base64_chars=96 * 1024,
+        max_image_pixels=1_000_000,
+        cors_origins=(),
+        inference_workers=1,
     )
-    pts[:, :2] = rot_xy * scale
-    pts[:, 2] *= scale
-    pts[:, 0] += offset[0]
-    pts[:, 1] += offset[1]
-    return pts
 
 
-def encode_png_bytes(width: int = 128, height: int = 128, color: tuple[int, int, int] = (240, 240, 240)) -> bytes:
-    img = Image.new("RGB", (width, height), color)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+@dataclass
+class StubService:
+    """Minimal stand-in for RecognitionService at the HTTP boundary."""
+
+    settings: Settings
+    calls: list[dict] = field(default_factory=list)
+    startup_error: str | None = None
+    raise_on_predict: Exception | None = None
+
+    class _Status:
+        registry = "ok"
+        classifier = "ok"
+        detector = "ok"
+        engines = 1
+
+        @property
+        def healthy(self) -> bool:
+            return True
+
+    status: _Status = field(default_factory=_Status)
+
+    def start(self) -> None:
+        self.calls.append({"event": "start"})
+
+    def stop(self) -> None:
+        self.calls.append({"event": "stop"})
+
+    def health(self) -> dict:
+        return {
+            "status": "ok",
+            "version": self.settings.version,
+            "uptimeSeconds": 1.0,
+            "checks": {"registry": "ok", "classifier": "ok", "detector": "ok"},
+            "model": {"id": "stub-model", "version": "0.0.1", "loaded": True},
+            "engines": 1,
+        }
+
+    class _Model:
+        id = "stub-model"
+        version = "0.0.1"
+
+        def public_info(self) -> dict:
+            return {"id": self.id, "version": self.version, "rawClasses": []}
+
+    model: _Model = field(default_factory=_Model)
+
+    def predict_bytes(self, data: bytes, *, source: str = "image", include_preview: bool = False, **_kwargs) -> dict:
+        self.calls.append({"event": "predict_bytes", "bytes": len(data), "source": source})
+        if self.raise_on_predict is not None:
+            raise self.raise_on_predict
+        if len(data) > (self.settings.max_frame_bytes if source == "frame" else self.settings.max_upload_bytes):
+            from app.errors import PayloadTooLarge
+
+            raise PayloadTooLarge(self.settings.max_upload_bytes)
+        if not data:
+            from app.errors import ImageDecodeError
+
+            raise ImageDecodeError("Empty image payload.")
+        return {
+            "status": "recognized",
+            "gesture": {"id": "letter_a", "label": "A", "display": "A", "kind": "letter", "meaning": "Letter A"},
+            "confidence": 0.93,
+            "margin": 0.81,
+            "rejection": {"reason": None, "confidenceAccepted": True},
+            "alternatives": [],
+            "hand": {"detected": True, "count": 1, "handedness": "Right", "score": 0.99, "bbox": None, "tooSmall": False},
+            "frame": {"width": 160, "height": 120},
+            "timing": {"detect": 8.0, "classify": 5.0, "total": 13.0},
+            "source": source,
+            "model": {"id": "stub-model", "version": "0.0.1"},
+        }
+
+    def predict_base64(self, payload: str, *, source: str = "frame", **kwargs) -> dict:
+        self.calls.append({"event": "predict_base64", "chars": len(payload), "source": source})
+        if self.raise_on_predict is not None:
+            raise self.raise_on_predict
+        return self.predict_bytes(b"\x00" * 16, source=source, **kwargs)
 
 
-@pytest.fixture()
-def temp_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
-    models_dir = tmp_path / "models"
-    data_dir = tmp_path / "data"
-    models_dir.mkdir(parents=True, exist_ok=True)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("SIGNSCRIBE_MODELS_DIR", str(models_dir))
-    monkeypatch.setenv("SIGNSCRIBE_DATA_DIR", str(data_dir))
-    return Settings(max_upload_bytes=1024 * 1024)
+@pytest.fixture
+def stub_service(settings: Settings) -> StubService:
+    return StubService(settings=settings)
 
 
-@pytest.fixture()
-def app_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    repo_backend = Path(__file__).resolve().parents[1]
-    monkeypatch.setenv("SIGNSCRIBE_MODELS_DIR", str(repo_backend / "models"))
-    monkeypatch.setenv("SIGNSCRIBE_DATA_DIR", str(tmp_path / "data"))
-    app = create_app()
-    app.config["TESTING"] = True
-    with app.test_client() as client:
-        yield client, app
+@pytest.fixture
+def client(settings: Settings, stub_service: StubService):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(settings=settings, service=stub_service)
+    with TestClient(app) as test_client:
+        yield test_client

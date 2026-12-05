@@ -1,0 +1,164 @@
+{
+  "dataset": "Marxulia/asl_sign_languages_alphabets_v03",
+  "classes": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "count": 26,
+  "samples": [
+    {
+      "label": "A",
+      "file": "A_000041.jpg",
+      "rowIndex": 41
+    },
+    {
+      "label": "B",
+      "file": "B_000459.jpg",
+      "rowIndex": 459
+    },
+    {
+      "label": "C",
+      "file": "C_000877.jpg",
+      "rowIndex": 877
+    },
+    {
+      "label": "D",
+      "file": "D_001295.jpg",
+      "rowIndex": 1295
+    },
+    {
+      "label": "E",
+      "file": "E_001713.jpg",
+      "rowIndex": 1713
+    },
+    {
+      "label": "F",
+      "file": "F_002131.jpg",
+      "rowIndex": 2131
+    },
+    {
+      "label": "G",
+      "file": "G_002549.jpg",
+      "rowIndex": 2549
+    },
+    {
+      "label": "H",
+      "file": "H_002967.jpg",
+      "rowIndex": 2967
+    },
+    {
+      "label": "I",
+      "file": "I_003385.jpg",
+      "rowIndex": 3385
+    },
+    {
+      "label": "J",
+      "file": "J_003803.jpg",
+      "rowIndex": 3803
+    },
+    {
+      "label": "K",
+      "file": "K_004221.jpg",
+      "rowIndex": 4221
+    },
+    {
+      "label": "L",
+      "file": "L_004639.jpg",
+      "rowIndex": 4639
+    },
+    {
+      "label": "M",
+      "file": "M_005057.jpg",
+      "rowIndex": 5057
+    },
+    {
+      "label": "N",
+      "file": "N_005475.jpg",
+      "rowIndex": 5475
+    },
+    {
+      "label": "O",
+      "file": "O_005893.jpg",
+      "rowIndex": 5893
+    },
+    {
+      "label": "P",
+      "file": "P_006311.jpg",
+      "rowIndex": 6311
+    },
+    {
+      "label": "Q",
+      "file": "Q_006729.jpg",
+      "rowIndex": 6729
+    },
+    {
+      "label": "R",
+      "file": "R_007147.jpg",
+      "rowIndex": 7147
+    },
+    {
+      "label": "S",
+      "file": "S_007565.jpg",
+      "rowIndex": 7565
+    },
+    {
+      "label": "T",
+      "file": "T_007983.jpg",
+      "rowIndex": 7983
+    },
+    {
+      "label": "U",
+      "file": "U_008401.jpg",
+      "rowIndex": 8401
+    },
+    {
+      "label": "V",
+      "file": "V_008819.jpg",
+      "rowIndex": 8819
+    },
+    {
+      "label": "W",
+      "file": "W_009237.jpg",
+      "rowIndex": 9237
+    },
+    {
+      "label": "X",
+      "file": "X_009655.jpg",
+      "rowIndex": 9655
+    },
+    {
+      "label": "Y",
+      "file": "Y_010073.jpg",
+      "rowIndex": 10073
+    },
+    {
+      "label": "Z",
+      "file": "Z_010491.jpg",
+      "rowIndex": 10491
+    }
+  ]
+}

@@ -1,63 +1,96 @@
-"""Unit tests for CV preprocessing, landmark normalization, classifiers, and rejection gates."""
+"""Unit tests for landmark normalization, deterministic landmark_core rules, and rejection."""
 
 from __future__ import annotations
 
-import io
-from pathlib import Path
+import math
 
 import numpy as np
 import pytest
-from PIL import Image
 
-from backend.app.vision.cnn_classifier import LegacyASLClassifier
-from backend.app.vision.image_io import (
-    ImageValidationError,
-    decode_and_validate_image_bytes,
-    decode_base64_image_payload,
-)
-from backend.app.vision.landmark_classifier import LandmarkCoreClassifier
-from backend.app.vision.landmark_features import (
+from app.vision.landmark_classifier import LandmarkCoreClassifier
+from app.vision.landmark_features import (
     LandmarkValidationError,
     extract_landmark_features,
 )
-from backend.tests.conftest import encode_png_bytes, make_hand_landmarks
 
 
-def test_image_validation_accepts_valid_png():
-    raw = encode_png_bytes(160, 120)
-    res = decode_and_validate_image_bytes(raw, max_bytes=1024 * 1024)
-    assert res.width == 160
-    assert res.height == 120
-    assert res.image_format == "PNG"
-    assert res.rgb.shape == (120, 160, 3)
+def make_hand_landmarks(
+    extended: dict[str, bool],
+    thumb_up: bool = False,
+    thumb_down: bool = False,
+    pinch_thumb_index: bool = False,
+    spread: float = 0.08,
+    angle_deg: float = 0.0,
+    scale: float = 1.0,
+    offset: tuple[float, float] = (0.5, 0.72),
+    mirror_x: bool = False,
+) -> np.ndarray:
+    """Construct anatomically plausible 21 (x, y, z) landmarks in [0, 1] image coordinates."""
+    pts = np.zeros((21, 3), dtype=np.float32)
 
+    mcp_x = {"index": -0.055, "middle": -0.015, "ring": 0.025, "pinky": 0.065}
+    mcp_y = {"index": -0.17, "middle": -0.18, "ring": -0.17, "pinky": -0.155}
+    lengths = {"index": 0.055, "middle": 0.062, "ring": 0.057, "pinky": 0.046}
+    indices = {
+        "index": (5, 6, 7, 8),
+        "middle": (9, 10, 11, 12),
+        "ring": (13, 14, 15, 16),
+        "pinky": (17, 18, 19, 20),
+    }
 
-def test_image_validation_rejects_oversized_and_corrupted():
-    raw = encode_png_bytes(64, 64)
-    with pytest.raises(ImageValidationError) as exc_size:
-        decode_and_validate_image_bytes(raw, max_bytes=10)
-    assert exc_size.value.code == "payload_too_large"
+    for idx_pos, name in enumerate(["index", "middle", "ring", "pinky"]):
+        mcp, pip, dip, tip = indices[name]
+        bx, by = mcp_x[name], mcp_y[name]
+        seg = lengths[name]
+        pts[mcp] = [bx, by, 0.0]
+        fan = (idx_pos - 1.5) * spread
+        if extended.get(name, False):
+            pts[pip] = [bx + fan * 0.35, by - seg, 0.0]
+            pts[dip] = [bx + fan * 0.70, by - seg * 1.85, 0.0]
+            pts[tip] = [bx + fan * 1.05, by - seg * 2.65, 0.0]
+        else:
+            pts[pip] = [bx, by - seg * 0.55, -0.02]
+            pts[dip] = [bx, by + seg * 0.15, -0.04]
+            pts[tip] = [bx, by + seg * 0.65, -0.03]
 
-    with pytest.raises(ImageValidationError) as exc_bad:
-        decode_and_validate_image_bytes(b"not-an-image", max_bytes=1024)
-    assert exc_bad.value.code == "invalid_image"
+    pts[1] = [-0.045, -0.045, 0.0]
+    pts[2] = [-0.08, -0.095, 0.0]
+    if pinch_thumb_index:
+        pts[6] = [-0.065, -0.21, -0.01]
+        pts[7] = [-0.075, -0.18, -0.02]
+        pts[8] = [-0.085, -0.15, -0.02]
+        pts[3] = [-0.09, -0.125, -0.01]
+        pts[4] = [-0.086, -0.148, -0.02]
+    elif thumb_up:
+        pts[2] = [-0.06, -0.13, 0.0]
+        pts[3] = [-0.06, -0.21, 0.0]
+        pts[4] = [-0.06, -0.29, 0.0]
+    elif thumb_down:
+        pts[1] = [-0.04, 0.04, 0.0]
+        pts[2] = [-0.06, 0.11, 0.0]
+        pts[3] = [-0.06, 0.19, 0.0]
+        pts[4] = [-0.06, 0.27, 0.0]
+    elif extended.get("thumb", False):
+        pts[3] = [-0.135, -0.13, 0.0]
+        pts[4] = [-0.185, -0.165, 0.0]
+    else:
+        pts[3] = [-0.03, -0.11, -0.02]
+        pts[4] = [0.02, -0.12, -0.03]
 
-    with pytest.raises(ImageValidationError) as exc_b64:
-        decode_base64_image_payload("!!!not_base64!!!", max_bytes=1024)
-    assert exc_b64.value.code == "invalid_base64"
+    if mirror_x:
+        pts[:, 0] = -pts[:, 0]
 
-
-def test_image_validation_rejects_too_small_and_gif():
-    tiny = encode_png_bytes(16, 16)
-    with pytest.raises(ImageValidationError) as exc_small:
-        decode_and_validate_image_bytes(tiny, max_bytes=1024 * 1024, min_dim=32)
-    assert exc_small.value.code == "image_too_small"
-
-    buf = io.BytesIO()
-    Image.new("RGB", (64, 64), (10, 20, 30)).save(buf, format="GIF")
-    with pytest.raises(ImageValidationError) as exc_fmt:
-        decode_and_validate_image_bytes(buf.getvalue(), max_bytes=1024 * 1024)
-    assert exc_fmt.value.code == "unsupported_format"
+    rad = math.radians(angle_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    rot_xy = np.stack(
+        [pts[:, 0] * c - pts[:, 1] * s, pts[:, 0] * s + pts[:, 1] * c],
+        axis=1,
+    )
+    pts[:, :2] = rot_xy * scale
+    pts[:, 2] *= scale
+    pts[:, 0] += offset[0]
+    pts[:, 1] += offset[1]
+    return pts
 
 
 def test_landmark_validation_rejects_nan_and_collapsed():
@@ -93,14 +126,13 @@ def test_landmark_core_recognizes_all_12_vocabulary_gestures(expected_id, kwargs
     pts = make_hand_landmarks(**kwargs)
     feats = extract_landmark_features(pts, handedness="Right")
     out = clf.predict(feats)
-    assert not out.rejected, f"Expected {expected_id}, got rejected: {out}"
+    assert not out.rejected
     assert out.gesture_id == expected_id
     assert out.confidence >= 0.62
 
 
 def test_landmark_core_invariance_scale_rotation_and_left_hand():
     clf = LandmarkCoreClassifier()
-    # Peace sign rotated 28 degrees, scaled to 0.65x, mirrored for Left hand
     pts = make_hand_landmarks(
         extended={"thumb": False, "index": True, "middle": True, "ring": False, "pinky": False},
         spread=0.07,
@@ -117,7 +149,6 @@ def test_landmark_core_invariance_scale_rotation_and_left_hand():
 
 def test_landmark_core_rejects_unsupported_ambiguous_pose():
     clf = LandmarkCoreClassifier()
-    # Unsupported pose: index=curled, middle=curled, ring=extended, pinky=curled (not in vocabulary)
     pts = make_hand_landmarks(
         extended={"thumb": False, "index": False, "middle": False, "ring": True, "pinky": False}
     )
@@ -125,20 +156,3 @@ def test_landmark_core_rejects_unsupported_ambiguous_pose():
     out = clf.predict(feats)
     assert out.rejected
     assert out.gesture_id is None
-
-
-def test_legacy_cnn_loads_and_gates_uncertainty():
-    repo_backend = Path(__file__).resolve().parents[1]
-    clf = LegacyASLClassifier(
-        model_path=repo_backend / "models" / "legacy_asl_cnn" / "sign_language_model.h5",
-        labels_path=repo_backend / "models" / "legacy_asl_cnn" / "labels.json",
-        min_confidence=0.95,
-        min_margin=0.50,
-    )
-    assert clf.is_available
-    # Constant blank gray patch should either classify 'nothing' or fail strict margin/confidence gate
-    blank_roi = np.full((128, 128, 3), 128, dtype=np.uint8)
-    out = clf.predict_roi(blank_roi)
-    assert isinstance(out.confidence, float)
-    assert len(out.top_candidates) >= 1
-    assert out.rejected

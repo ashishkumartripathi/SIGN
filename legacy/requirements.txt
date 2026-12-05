@@ -1,0 +1,7 @@
+Flask
+Flask-Cors
+Pillow
+numpy
+tensorflow
+requests
+gunicorn

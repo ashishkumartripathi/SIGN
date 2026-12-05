@@ -146,7 +146,7 @@ def train_cnn_from_split_dir(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train SignScribe CNN on train/val/test directory.")
+    parser = argparse.ArgumentParser(description="Train Signary CNN on train/val/test directory.")
     parser.add_argument("--split-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=15)

@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from .landmark_features import NormalizedHandFeatures
-from .vocabulary import LANDMARK_CORE_MAP
+from ..vocabulary import CORE_LANDMARK_MAP
 
 
 @dataclass(frozen=True)
@@ -155,8 +155,8 @@ class LandmarkCoreClassifier:
         candidates = [
             {
                 "gesture_id": gid,
-                "display_name": LANDMARK_CORE_MAP[gid].display_name,
-                "meaning": LANDMARK_CORE_MAP[gid].meaning,
+                "display_name": CORE_LANDMARK_MAP[gid].label,
+                "meaning": CORE_LANDMARK_MAP[gid].meaning,
                 "score": round(float(score), 4),
                 "probability": round(float(probs[idx]), 4),
             }
@@ -257,13 +257,13 @@ class LandmarkMLClassifier:
             {
                 "gesture_id": self._classes[int(idx)],
                 "display_name": (
-                    LANDMARK_CORE_MAP[self._classes[int(idx)]].display_name
-                    if self._classes[int(idx)] in LANDMARK_CORE_MAP
+                    CORE_LANDMARK_MAP[self._classes[int(idx)]].label
+                    if self._classes[int(idx)] in CORE_LANDMARK_MAP
                     else self._classes[int(idx)]
                 ),
                 "meaning": (
-                    LANDMARK_CORE_MAP[self._classes[int(idx)]].meaning
-                    if self._classes[int(idx)] in LANDMARK_CORE_MAP
+                    CORE_LANDMARK_MAP[self._classes[int(idx)]].meaning
+                    if self._classes[int(idx)] in CORE_LANDMARK_MAP
                     else self._classes[int(idx)]
                 ),
                 "probability": round(float(probs[int(idx)]), 4),

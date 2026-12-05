@@ -1,83 +1,188 @@
-"""API integration tests covering health, vocabulary, prediction, validation, and error safety."""
-
 from __future__ import annotations
 
 import base64
-import io
 
-from backend.tests.conftest import encode_png_bytes
+from conftest import encode, make_image
 
-
-def test_health_gestures_and_model_info(app_client):
-    client, _ = app_client
-
-    r_health = client.get("/api/v1/health")
-    assert r_health.status_code == 200
-    health_data = r_health.get_json()
-    assert health_data["status"] == "ok"
-    assert health_data["hand_detector_ready"] is True
-
-    r_gest = client.get("/api/v1/gestures?mode=landmark_core")
-    assert r_gest.status_code == 200
-    gest_data = r_gest.get_json()
-    assert gest_data["count"] == 12
-
-    r_info = client.get("/api/v1/model/info")
-    assert r_info.status_code == 200
-    assert r_info.get_json()["product"] == "SignScribe"
+PNG = encode(make_image(160, 120))
+PNG_B64 = base64.b64encode(PNG).decode()
 
 
-def test_predict_image_and_frame_no_hand_blank_image(app_client):
-    client, _ = app_client
-    png = encode_png_bytes(160, 160, (220, 225, 230))
+def test_health_reports_ready(client):
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["checks"] == {"registry": "ok", "classifier": "ok", "detector": "ok"}
+    assert body["model"]["loaded"] is True
 
-    r_img = client.post(
+
+def test_vocabulary_endpoint_documents_scope(client):
+    response = client.get("/api/v1/gestures")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["counts"] == {"letters": 26, "controls": 3, "total": 29}
+    # The scope statement is a product requirement, not decoration.
+    assert body["scope"]["isFullLanguageTranslation"] is False
+    assert body["scope"]["supportsMotion"] is False
+    assert body["motionLetters"] == ["j", "z"]
+    assert len(body["gestures"]) == 29
+
+
+def test_model_info_exposes_policy_and_provenance(client):
+    response = client.get("/api/v1/model/info")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decisionPolicy"]["confidenceThreshold"] > 0
+    assert body["decisionPolicy"]["marginThreshold"] > 0
+    assert "runtime" in body
+
+
+def test_predict_image_multipart(client, stub_service):
+    response = client.post(
         "/api/v1/predict/image",
-        data={"image": (io.BytesIO(png), "blank.png"), "mode": "landmark_core"},
-        content_type="multipart/form-data",
+        files={"file": ("hand.png", PNG, "image/png")},
     )
-    assert r_img.status_code == 200
-    data = r_img.get_json()
-    assert data["status"] == "no_hand"
-    assert data["hand_detected"] is False
-    assert data["gesture_id"] is None
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "recognized"
+    assert body["gesture"]["label"] == "A"
+    assert body["source"] == "image"
+    assert stub_service.calls[-1]["bytes"] == len(PNG)
 
-    b64 = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-    r_frame = client.post(
+
+def test_predict_image_accepts_json_base64(client):
+    response = client.post("/api/v1/predict/image", json={"imageBase64": PNG_B64})
+    assert response.status_code == 200
+    assert response.json()["status"] == "recognized"
+
+
+def test_predict_frame_accepts_data_uri(client):
+    response = client.post(
         "/api/v1/predict/frame",
-        json={"image_base64": b64, "mode": "landmark_core"},
+        json={"image": "data:image/png;base64," + PNG_B64},
     )
-    assert r_frame.status_code == 200
-    assert r_frame.get_json()["status"] == "no_hand"
+    assert response.status_code == 200
+    assert response.json()["source"] == "frame"
 
 
-def test_predict_validation_errors(app_client):
-    client, _ = app_client
+def test_missing_file_field_is_a_400(client):
+    response = client.post("/api/v1/predict/image", files={"wrong": ("x.png", PNG, "image/png")})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
 
-    # Missing file
-    r1 = client.post("/api/v1/predict/image", data={}, content_type="multipart/form-data")
-    assert r1.status_code == 400
-    assert r1.get_json()["error"]["code"] == "missing_image"
 
-    # Invalid image bytes
-    r2 = client.post(
+def test_unsupported_content_type_is_a_400(client):
+    response = client.post(
         "/api/v1/predict/image",
-        data={"image": (io.BytesIO(b"corrupted"), "bad.png")},
-        content_type="multipart/form-data",
+        content=b"hello",
+        headers={"Content-Type": "text/plain"},
     )
-    assert r2.status_code == 400
-    assert r2.get_json()["error"]["code"] == "invalid_image"
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
 
-    # Invalid mode
-    png = encode_png_bytes(128, 128)
-    r3 = client.post(
+
+def test_oversized_multipart_upload_is_a_413(client):
+    oversized = b"\x89PNG\r\n\x1a\n" + b"0" * (70 * 1024)
+    response = client.post(
+        "/api/v1/predict/image",
+        files={"file": ("big.png", oversized, "image/png")},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+
+
+def test_declared_oversized_content_length_is_rejected_early(client):
+    response = client.post(
+        "/api/v1/predict/image",
+        content=b"x",
+        headers={"Content-Type": "multipart/form-data; boundary=x", "Content-Length": str(99 * 1024 * 1024)},
+    )
+    assert response.status_code == 413
+
+
+def test_frame_validation_rejects_short_payload(client):
+    response = client.post("/api/v1/predict/frame", json={"image": "short"})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "validation_error"
+    assert body["error"]["details"]
+
+
+def test_frame_validation_rejects_unknown_fields(client):
+    response = client.post(
         "/api/v1/predict/frame",
-        json={"image_base64": base64.b64encode(png).decode("ascii"), "mode": "bad_mode"},
+        json={"image": PNG_B64, "unexpected": True},
     )
-    assert r3.status_code == 400
-    assert r3.get_json()["error"]["code"] == "invalid_mode"
+    assert response.status_code == 422
 
-    # Non-existent API route returns clean JSON 404
-    r4 = client.get("/api/v1/does_not_exist")
-    assert r4.status_code == 404
-    assert r4.get_json()["error"]["code"] == "not_found"
+
+def test_frame_threshold_override_is_bounded(client):
+    response = client.post(
+        "/api/v1/predict/frame",
+        json={"image": PNG_B64, "confidenceThreshold": 0.0},
+    )
+    assert response.status_code == 422
+
+
+def test_request_id_is_echoed_and_present_on_errors(client):
+    supplied = "abc123def456"
+    ok = client.get("/api/v1/health", headers={"X-Request-Id": supplied})
+    assert ok.headers["X-Request-Id"] == supplied
+
+    error = client.get("/api/v1/nope", headers={"X-Request-Id": supplied})
+    assert error.status_code == 404
+    assert error.json()["error"]["requestId"] == supplied
+    assert error.json()["error"]["code"] == "not_found"
+
+
+def test_unsafe_request_id_is_replaced(client):
+    response = client.get("/api/v1/health", headers={"X-Request-Id": "bad id with spaces"})
+    assert response.headers["X-Request-Id"] != "bad id with spaces"
+    assert len(response.headers["X-Request-Id"]) >= 8
+
+
+def test_method_not_allowed_is_mapped(client):
+    response = client.put("/api/v1/health")
+    assert response.status_code == 405
+    assert response.json()["error"]["code"] == "method_not_allowed"
+
+
+def test_api_index_lists_endpoints(client):
+    body = client.get("/api").json()
+    assert body["prefix"] == "/api/v1"
+    assert any(ep.endswith("/predict/frame") for ep in body["endpoints"])
+
+
+def test_response_time_header_present(client):
+    response = client.get("/api/v1/health")
+    assert float(response.headers["X-Response-Time-Ms"]) >= 0
+
+
+def test_internal_error_is_not_leaked(client, stub_service):
+    from app.errors import InferenceFailed
+
+    stub_service.raise_on_predict = InferenceFailed(internal="secret/inner/path.py line 42")
+    response = client.post("/api/v1/predict/image", files={"file": ("hand.png", PNG, "image/png")})
+    assert response.status_code == 500
+    body = response.json()
+    assert body["error"]["code"] == "inference_failed"
+    assert "secret" not in str(body)
+
+
+def test_landmark_core_vocabulary_and_engine_info(client):
+    res_core = client.get("/api/v1/gestures?engine=landmark_core")
+    assert res_core.status_code == 200
+    body = res_core.json()
+    assert body["engine"] == "landmark_core"
+    assert body["engineType"] == "deterministic_geometric_rules"
+    assert body["scope"]["trained"] is False
+    assert body["counts"]["total"] == 12
+
+    res_info = client.get("/api/v1/model/info")
+    assert res_info.status_code == 200
+    info = res_info.json()
+    assert info["defaultEngine"] == "landmark_core"
+    assert info["engines"]["landmark_core"]["trained"] is False
+    assert info["engines"]["asl_cnn"]["usable"] is False
+

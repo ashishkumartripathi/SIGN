@@ -1,38 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  AlertCircle,
-  Camera,
-  CameraOff,
-  CheckCircle2,
-  Database,
-  Play,
-  RotateCcw,
-  ShieldCheck,
-  Upload,
-} from 'lucide-react'
-import { Footer, Navbar } from '../components/BrandMark'
-import {
-  ApiError,
-  fetchDatasets,
-  fetchGestures,
-  fetchModels,
-  promoteModelVersion,
-  rollbackModelFamily,
-  saveDatasetSample,
-  trainDatasetModel,
-} from '../lib/api'
-import type { DatasetSummary, GestureDefinition, ModelRegistryResponse } from '../types/api'
+import { Link } from 'react-router-dom'
+import Logo from '../components/Logo'
+import { ApiError, api } from '../lib/api'
+import type { DatasetSummary, GestureEntry, ModelRegistryManifest } from '../lib/types'
 
 export default function DatasetStudio() {
   const [consentGranted, setConsentGranted] = useState(false)
+  const [operatorToken, setOperatorToken] = useState('')
   const [datasetId, setDatasetId] = useState('local_custom')
   const [label, setLabel] = useState('open_palm')
   const [subjectId, setSubjectId] = useState('user_1')
   const [sessionId, setSessionId] = useState('session_1')
 
-  const [gestures, setGestures] = useState<GestureDefinition[]>([])
+  const [gestures, setGestures] = useState<GestureEntry[]>([])
   const [datasets, setDatasets] = useState<DatasetSummary[]>([])
-  const [registry, setRegistry] = useState<ModelRegistryResponse | null>(null)
+  const [manifest, setManifest] = useState<ModelRegistryManifest | null>(null)
+  const [captureEnabled, setCaptureEnabled] = useState(true)
   const [cameraActive, setCameraActive] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [trainingReport, setTrainingReport] = useState<Record<string, unknown> | null>(null)
@@ -43,25 +26,33 @@ export default function DatasetStudio() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ds, reg, g] = await Promise.all([
-        fetchDatasets(),
-        fetchModels(),
-        fetchGestures('landmark_core'),
+      const [reg, vocab] = await Promise.all([
+        api.models(),
+        api.vocabulary({ engine: 'landmark_core' }),
       ])
-      setDatasets(ds)
-      setRegistry(reg)
-      setGestures(g)
+      setManifest(reg)
+      setGestures(vocab.gestures)
     } catch {
-      setFeedback({ kind: 'err', text: 'Failed to load dataset/registry state from backend.' })
+      setFeedback({ kind: 'err', text: 'Failed to load model registry and vocabulary.' })
     }
-  }, [])
+
+    try {
+      const ds = await api.listDatasets({ operatorToken: operatorToken || undefined })
+      setDatasets(ds.datasets)
+      setCaptureEnabled(true)
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'dataset_capture_disabled') {
+        setCaptureEnabled(false)
+      } else if (err instanceof ApiError && err.code === 'operator_auth_required') {
+        setFeedback({ kind: 'err', text: err.message })
+      }
+    }
+  }, [operatorToken])
 
   useEffect(() => {
     void refreshAll()
     return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-      }
+      streamRef.current?.getTracks().forEach((t) => t.stop())
     }
   }, [refreshAll])
 
@@ -90,22 +81,27 @@ export default function DatasetStudio() {
   const submitBase64Sample = async (b64: string) => {
     setFeedback(null)
     try {
-      const res = await saveDatasetSample({
-        dataset_id: datasetId,
-        label,
-        subject_id: subjectId,
-        session_id: sessionId,
-        consent_granted: consentGranted,
-        image_base64: b64,
-      })
+      const res = await api.saveDatasetSample(
+        {
+          dataset_id: datasetId,
+          label,
+          subject_id: subjectId,
+          session_id: sessionId,
+          consent_granted: consentGranted,
+          image_base64: b64,
+        },
+        { operatorToken: operatorToken || undefined },
+      )
       setFeedback({
         kind: 'ok',
         text: `Saved ${res.saved.sample_id} (${res.saved.handedness} hand) to '${datasetId}'.`,
       })
       await refreshAll()
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Sample capture failed.'
-      setFeedback({ kind: 'err', text: msg })
+      setFeedback({
+        kind: 'err',
+        text: err instanceof ApiError ? err.message : 'Sample capture failed.',
+      })
     }
   }
 
@@ -121,11 +117,11 @@ export default function DatasetStudio() {
     await submitBase64Sample(canvas.toDataURL('image/png'))
   }
 
-  const handleUploadSample = async (file: File) => {
+  const handleUploadSample = (file: File) => {
     const reader = new FileReader()
-    reader.onload = async () => {
+    reader.onload = () => {
       if (typeof reader.result === 'string') {
-        await submitBase64Sample(reader.result)
+        void submitBase64Sample(reader.result)
       }
     }
     reader.readAsDataURL(file)
@@ -135,18 +131,24 @@ export default function DatasetStudio() {
     setIsTraining(true)
     setFeedback(null)
     try {
-      const res = await trainDatasetModel(datasetId, { min_test_f1: 0.7, auto_promote: false })
+      const res = await api.trainDataset(
+        datasetId,
+        { min_test_f1: 0.7, auto_promote: false },
+        { operatorToken: operatorToken || undefined },
+      )
       setTrainingReport(res.metrics)
       setFeedback({
         kind: res.validated ? 'ok' : 'err',
         text: res.validated
-          ? 'Training complete. Validation gate passed — review metrics and promote when ready.'
-          : 'Training complete, but model did NOT pass the F1 validation gate and cannot be promoted.',
+          ? 'Training complete. Validation gate passed — review metrics before promoting.'
+          : 'Training complete, but model failed the F1 gate and cannot be promoted.',
       })
       await refreshAll()
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Training failed.'
-      setFeedback({ kind: 'err', text: msg })
+      setFeedback({
+        kind: 'err',
+        text: err instanceof ApiError ? err.message : 'Training failed.',
+      })
     } finally {
       setIsTraining(false)
     }
@@ -155,112 +157,135 @@ export default function DatasetStudio() {
   const currentDataset = datasets.find((d) => d.dataset_id === datasetId)
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#111827]">
-      <Navbar />
-
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8 space-y-6">
-        <div className="rounded-3xl border border-gray-200 bg-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <span className="font-mono text-xs font-semibold uppercase tracking-wider text-[#0D9488]">
-                Controlled Dataset & Model Versioning
-              </span>
-              <h1 className="mt-1 font-display text-2xl font-bold text-[#111827]">
-                Dataset Collection & Training Studio
-              </h1>
-              <p className="mt-1 text-sm text-[#4B5563]">
-                Capture validated hand samples locally, split by subject/session to prevent leakage,
-                evaluate F1 & OOD false acceptance, and manage model versions.
-              </p>
-            </div>
-            <Database className="h-8 w-8 text-[#1D4ED8] hidden sm:block" />
-          </div>
-
-          <label className="mt-5 flex items-start gap-3 rounded-2xl border border-[#1D4ED8]/20 bg-[#FAF9F6] p-4 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={consentGranted}
-              onChange={(e) => setConsentGranted(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-gray-300 text-[#1D4ED8]"
-            />
-            <span className="text-xs sm:text-sm text-[#111827]">
-              <strong>Local Storage Consent:</strong> I explicitly consent to saving captured hand
-              images and extracted landmark vectors locally under{' '}
-              <code className="font-mono text-xs bg-white px-1 py-0.5 rounded border border-gray-200">
-                backend/data/raw/
-              </code>{' '}
-              for dataset curation and training. Nothing is uploaded externally.
+    <div className="min-h-screen bg-paper text-ink">
+      <header className="sticky top-0 z-40 border-b border-line bg-paper/85 backdrop-blur-md">
+        <div className="container-page flex h-14 items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Link to="/" aria-label="Signary home">
+              <Logo size={26} />
+            </Link>
+            <span className="hidden h-4 w-px bg-line sm:block" aria-hidden="true" />
+            <span className="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-ink-muted sm:block">
+              Dataset & Model Registry
             </span>
-          </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link to="/app" className="btn-quiet !px-2.5 !py-1.5 !text-[11.5px]">
+              Recogniser
+            </Link>
+            <Link to="/" className="btn-quiet !px-2.5 !py-1.5 !text-[11.5px]">
+              Home
+            </Link>
+          </div>
         </div>
+      </header>
+
+      <main id="main" className="container-page space-y-6 py-8">
+        <section className="rounded-xl2 border border-line bg-paper-card p-6 shadow-card">
+          <span className="eyebrow">Operator-Gated Local Curation</span>
+          <h1 className="mt-2 font-display text-3xl text-ink">Dataset Collection & Registry</h1>
+          <p className="mt-2 max-w-[68ch] text-sm text-ink-muted">
+            Dataset capture and training endpoints are disabled by default (
+            <code>SIGNARY_ENABLE_DATA_CAPTURE=false</code>) and restricted to loopback or an
+            authenticated operator token. Live recognition never persists camera frames.
+          </p>
+
+          {!captureEnabled && (
+            <div className="mt-4 rounded-xl border border-warn/30 bg-warn-soft px-4 py-3 text-xs text-warn">
+              <strong>Dataset capture disabled on server:</strong> Restart the backend with{' '}
+              <code>SIGNARY_ENABLE_DATA_CAPTURE=true</code> (and optionally{' '}
+              <code>SIGNARY_OPERATOR_TOKEN</code> for non-local operators) to collect samples or train.
+              Read-only model registry inspection remains available below.
+            </div>
+          )}
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="flex items-start gap-2.5 rounded-xl border border-line bg-paper p-3.5 text-xs text-ink-soft cursor-pointer">
+              <input
+                type="checkbox"
+                checked={consentGranted}
+                onChange={(e) => setConsentGranted(e.target.checked)}
+                className="mt-0.5 rounded border-line-strong text-forest-600"
+              />
+              <span>
+                <strong>Explicit local consent:</strong> I consent to storing captured hand samples
+                locally under <code>backend/data/raw/</code> for dataset curation and evaluation.
+              </span>
+            </label>
+
+            <div className="rounded-xl border border-line bg-paper p-3.5">
+              <label className="block font-mono text-[10px] uppercase tracking-[0.12em] text-ink-muted">
+                Operator Bearer Token (optional on localhost)
+              </label>
+              <input
+                type="password"
+                value={operatorToken}
+                onChange={(e) => setOperatorToken(e.target.value)}
+                placeholder="SIGNARY_OPERATOR_TOKEN"
+                className="mt-1.5 w-full rounded-lg border border-line bg-paper-card px-3 py-1.5 font-mono text-xs"
+              />
+            </div>
+          </div>
+        </section>
 
         {feedback && (
           <div
             role="status"
-            className={`flex items-center gap-2.5 rounded-2xl border px-4 py-3 text-sm ${
+            className={`rounded-xl border px-4 py-3 text-xs ${
               feedback.kind === 'ok'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-red-200 bg-red-50 text-red-800'
+                ? 'border-forest-200 bg-forest-50 text-forest-800'
+                : 'border-danger/30 bg-danger-soft text-danger'
             }`}
           >
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.text}</span>
+            {feedback.text}
           </div>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Capture Panel */}
-          <section className="lg:col-span-6 rounded-3xl border border-gray-200 bg-white p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold text-[#111827]">
-              1. Controlled Sample Capture
-            </h2>
-
+        <div className="grid gap-6 lg:grid-cols-2">
+          <section className="space-y-4 rounded-xl2 border border-line bg-paper-card p-6 shadow-card">
+            <h2 className="font-display text-xl text-ink">1. Controlled Sample Capture</h2>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-[#4B5563]">Dataset ID</label>
+                <label className="label-mono">Dataset ID</label>
                 <input
                   value={datasetId}
                   onChange={(e) => setDatasetId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm font-mono"
+                  className="mt-1 w-full rounded-lg border border-line bg-paper px-3 py-2 font-mono text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#4B5563]">Gesture Label</label>
+                <label className="label-mono">Gesture Label</label>
                 <select
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-lg border border-line bg-paper px-3 py-2 text-xs"
                 >
                   {gestures.map((g) => (
-                    <option key={g.gesture_id} value={g.gesture_id}>
-                      {g.display_name} ({g.gesture_id})
+                    <option key={g.id} value={g.id}>
+                      {g.label} ({g.id})
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#4B5563]">Subject ID (Group)</label>
+                <label className="label-mono">Subject ID</label>
                 <input
                   value={subjectId}
                   onChange={(e) => setSubjectId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm font-mono"
+                  className="mt-1 w-full rounded-lg border border-line bg-paper px-3 py-2 font-mono text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#4B5563]">Session ID</label>
+                <label className="label-mono">Session ID</label>
                 <input
                   value={sessionId}
                   onChange={(e) => setSessionId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm font-mono"
+                  className="mt-1 w-full rounded-lg border border-line bg-paper px-3 py-2 font-mono text-xs"
                 />
               </div>
             </div>
 
-            <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl bg-[#111827]">
+            <div className="aspect-[4/3] w-full overflow-hidden rounded-xl border border-line bg-ink">
               <video
                 ref={videoRef}
                 muted
@@ -268,48 +293,38 @@ export default function DatasetStudio() {
                 className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
               />
               {!cameraActive && (
-                <div className="flex h-full items-center justify-center text-xs text-gray-400">
-                  Start camera to capture live samples or upload a file below
+                <div className="flex h-full items-center justify-center text-xs text-paper-deep">
+                  Camera off — start camera or upload a sample image below
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={toggleCamera}
-                className="inline-flex items-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#111827] hover:bg-gray-50"
-              >
-                {cameraActive ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
-                {cameraActive ? 'Stop Camera' : 'Start Camera'}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={toggleCamera} className="btn-quiet">
+                {cameraActive ? 'Stop camera' : 'Start camera'}
               </button>
-
               <button
                 type="button"
-                disabled={!cameraActive || !consentGranted}
+                disabled={!cameraActive || !consentGranted || !captureEnabled}
                 onClick={handleCaptureFrame}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-40"
+                className="btn-primary disabled:opacity-40"
               >
-                Capture Validated Sample
+                Capture sample
               </button>
-
               <label
-                className={`inline-flex items-center gap-2 rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold ${
-                  consentGranted
-                    ? 'cursor-pointer bg-white text-[#111827] hover:bg-gray-50'
-                    : 'cursor-not-allowed bg-gray-100 text-gray-400'
+                className={`btn-quiet ${
+                  consentGranted && captureEnabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-40'
                 }`}
               >
-                <Upload className="h-4 w-4" />
-                Upload Sample
+                Upload sample
                 <input
                   type="file"
-                  disabled={!consentGranted}
+                  disabled={!consentGranted || !captureEnabled}
                   accept="image/png,image/jpeg,image/webp,image/bmp"
                   className="sr-only"
                   onChange={(e) => {
                     const f = e.target.files?.[0]
-                    if (f) void handleUploadSample(f)
+                    if (f) handleUploadSample(f)
                     e.currentTarget.value = ''
                   }}
                 />
@@ -317,119 +332,104 @@ export default function DatasetStudio() {
             </div>
           </section>
 
-          {/* Dataset Summary & Training Panel */}
-          <section className="lg:col-span-6 space-y-6">
-            <div className="rounded-3xl border border-gray-200 bg-white p-6">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-lg font-bold text-[#111827]">
-                  2. Dataset Organization & Training
-                </h2>
+          <section className="space-y-6">
+            <div className="rounded-xl2 border border-line bg-paper-card p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-xl text-ink">2. Group-Split Training</h2>
                 <button
                   type="button"
-                  disabled={isTraining || !currentDataset || currentDataset.total_samples < 6}
+                  disabled={
+                    isTraining ||
+                    !captureEnabled ||
+                    !currentDataset ||
+                    currentDataset.total_samples < 6
+                  }
                   onClick={handleTrain}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-40"
+                  className="btn-primary !px-4 !py-2 !text-xs disabled:opacity-40"
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  {isTraining ? 'Training...' : 'Train & Evaluate'}
+                  {isTraining ? 'Training…' : 'Train & evaluate'}
                 </button>
               </div>
-
               {currentDataset && currentDataset.total_samples > 0 ? (
-                <div className="mt-4 space-y-3">
-                  <div className="flex gap-4 font-mono text-xs text-[#4B5563]">
-                    <span>Total Samples: {currentDataset.total_samples}</span>
-                    <span>Subjects: {currentDataset.subject_count}</span>
+                <div className="mt-3 space-y-2 text-xs">
+                  <div className="font-mono text-ink-muted">
+                    Samples: {currentDataset.total_samples} · Subjects: {currentDataset.subject_count}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {Object.entries(currentDataset.class_counts).map(([cls, count]) => (
-                      <span
-                        key={cls}
-                        className="rounded-lg border border-gray-200 bg-[#FAF9F6] px-2.5 py-1 font-mono text-xs"
-                      >
-                        {cls}: <strong>{count}</strong>
+                      <span key={cls} className="rounded border border-line bg-paper px-2 py-0.5 font-mono">
+                        {cls}: {count}
                       </span>
                     ))}
                   </div>
                 </div>
               ) : (
-                <p className="mt-3 text-xs text-[#6B7280]">
-                  No samples recorded yet for <code className="font-mono">{datasetId}</code>. Collect
-                  at least 2 classes (6+ total samples) to run leakage-resistant training.
+                <p className="mt-3 text-xs text-ink-muted">
+                  No local samples recorded for <code>{datasetId}</code>.
                 </p>
               )}
-
               {trainingReport && (
-                <div className="mt-4 rounded-2xl border border-gray-200 bg-[#FAF9F6] p-4 text-xs font-mono space-y-1">
-                  <div>Test Accuracy: {String(trainingReport.accuracy ?? 'n/a')}</div>
+                <div className="mt-3 rounded-xl border border-line bg-paper p-3 font-mono text-[11px]">
+                  <div>Accuracy: {String(trainingReport.accuracy ?? 'n/a')}</div>
                   <div>Macro F1: {String(trainingReport.macro_f1 ?? 'n/a')}</div>
-                  <div>OOD False Acceptance: {String(trainingReport.ood_false_acceptance_rate ?? 'n/a')}</div>
-                  <div>Median Latency: {String(trainingReport.median_latency_ms ?? 'n/a')} ms</div>
+                  <div>OOD FAR: {String(trainingReport.ood_false_acceptance_rate ?? 'n/a')}</div>
                 </div>
               )}
             </div>
 
-            {/* Model Registry */}
-            <div className="rounded-3xl border border-gray-200 bg-white p-6">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-[#1D4ED8]" />
-                  <h2 className="font-display text-lg font-bold text-[#111827]">
-                    3. Versioned Model Registry
-                  </h2>
-                </div>
+            <div className="rounded-xl2 border border-line bg-paper-card p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-xl text-ink">3. Model Registry</h2>
                 <button
                   type="button"
+                  disabled={!captureEnabled}
                   onClick={async () => {
                     try {
-                      await rollbackModelFamily('landmark_ml')
-                      setFeedback({ kind: 'ok', text: 'Rolled back landmark_ml to previous validated version.' })
+                      await api.rollbackModel('landmark_ml', {
+                        operatorToken: operatorToken || undefined,
+                      })
+                      setFeedback({ kind: 'ok', text: 'Rolled back landmark_ml.' })
                       await refreshAll()
                     } catch (err) {
-                      setFeedback({ kind: 'err', text: err instanceof ApiError ? err.message : 'Rollback unavailable.' })
+                      setFeedback({
+                        kind: 'err',
+                        text: err instanceof ApiError ? err.message : 'Rollback unavailable.',
+                      })
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-[#4B5563] hover:bg-gray-50"
+                  className="btn-quiet !text-xs disabled:opacity-40"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
                   Rollback ML
                 </button>
               </div>
 
               <div className="mt-4 space-y-2.5">
-                {registry?.models.map((m) => (
+                {manifest?.models.map((m) => (
                   <div
-                    key={m.version}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-gray-200 bg-[#FAF9F6] p-3.5 text-xs"
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-paper p-3 text-xs"
                   >
                     <div>
-                      <div className="font-mono font-bold text-[#111827]">{m.version}</div>
-                      <div className="mt-0.5 text-[11px] text-[#6B7280]">
-                        {m.model_family} · SHA-256: <code className="font-mono">{m.sha256.slice(0, 12)}...</code> ·{' '}
-                        <span className={m.validated ? 'text-emerald-700' : 'text-red-600'}>
-                          {m.validated ? 'Validated' : 'Failed Gate'}
-                        </span>
+                      <div className="font-mono font-semibold text-ink">{m.id}</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">
+                        {m.engineType} ·{' '}
+                        <span className={m.usable ? 'text-forest-600' : 'text-danger'}>
+                          {m.usable ? 'Usable' : 'Unusable / Blocked'}
+                        </span>{' '}
+                        · {m.status}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          m.status === 'active'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-gray-200 text-gray-700'
-                        }`}
-                      >
-                        {m.status}
-                      </span>
-                      {m.status !== 'active' && m.validated && (
+                      {m.status !== 'active' && m.usable && m.validated && captureEnabled && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await promoteModelVersion(m.version)
-                            setFeedback({ kind: 'ok', text: `Promoted ${m.version} to active.` })
+                            await api.promoteModel(m.id, {
+                              operatorToken: operatorToken || undefined,
+                            })
                             await refreshAll()
                           }}
-                          className="rounded-lg bg-[#1D4ED8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1E40AF]"
+                          className="btn-primary !px-3 !py-1 !text-[11px]"
                         >
                           Promote
                         </button>
@@ -442,8 +442,6 @@ export default function DatasetStudio() {
           </section>
         </div>
       </main>
-
-      <Footer />
     </div>
   )
 }
